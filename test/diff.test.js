@@ -1,0 +1,76 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { git } from '../src/git.js';
+import { repoMethods as m } from '../src/repo.js';
+
+// diff.js is part of the Svelte frontend but has no DOM access at import time.
+const { parseDiff, buildPatch } = await import('../web/src/lib/diff.js');
+
+let dir;
+const write = (c) => fs.writeFileSync(path.join(dir, 'f.txt'), c);
+const read = () => fs.readFileSync(path.join(dir, 'f.txt'), 'utf8');
+const staged = async () => (await git(dir, ['show', ':f.txt'])).stdout;
+
+before(async () => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gitstuff-diff-'));
+  await git(dir, ['init', '-b', 'main']);
+  await git(dir, ['config', 'user.name', 'T']);
+  await git(dir, ['config', 'user.email', 't@t']);
+  await git(dir, ['config', 'core.autocrlf', 'false']);
+  write('a\nb\nc\nd\ne\n');
+  await m.stageAll(dir);
+  await m.commit(dir, { message: 'base' });
+});
+
+after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+function selectLines(hunk, pred) {
+  const set = new Set();
+  hunk.lines.forEach((l, i) => pred(l) && set.add(i));
+  return set;
+}
+
+test('parseDiff handles lines that look like headers inside hunks', () => {
+  const files = parseDiff('diff --git a/x b/x\nindex 1..2 100644\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n--- not a header\n+++ also content\n context\n');
+  assert.equal(files.length, 1);
+  assert.equal(files[0].hunks[0].lines.length, 3);
+  assert.equal(files[0].hunks[0].lines[0].t, '-');
+  assert.equal(files[0].hunks[0].lines[0].text, '-- not a header');
+});
+
+test('stage selected lines only (forward patch)', async () => {
+  write('a\nB\nc\nd\nE\nnew\n');
+  const { diff } = await m.diffFile(dir, { path: 'f.txt', kind: 'unstaged', context: 10 });
+  const [file] = parseDiff(diff);
+  const hunk = file.hunks[0];
+  // Select only the "b" -> "B" change.
+  const sel = selectLines(hunk, (l) => (l.t === '-' && l.text === 'b') || (l.t === '+' && l.text === 'B'));
+  await m.applyPatch(dir, { patch: buildPatch(file, [{ hunk, lines: sel }], false), cached: true });
+  assert.equal(await staged(), 'a\nB\nc\nd\ne\n');
+  assert.equal(read(), 'a\nB\nc\nd\nE\nnew\n', 'working tree untouched');
+});
+
+test('unstage selected lines (reverse patch against index)', async () => {
+  await m.stageAll(dir); // index now = a B c d E new
+  const { diff } = await m.diffFile(dir, { path: 'f.txt', kind: 'staged', context: 10 });
+  const [file] = parseDiff(diff);
+  const hunk = file.hunks[0];
+  // Unstage only the added "new" line.
+  const sel = selectLines(hunk, (l) => l.t === '+' && l.text === 'new');
+  await m.applyPatch(dir, { patch: buildPatch(file, [{ hunk, lines: sel }], true), cached: true, reverse: true });
+  assert.equal(await staged(), 'a\nB\nc\nd\nE\n');
+});
+
+test('discard selected lines from working tree (reverse patch)', async () => {
+  await m.unstageAll(dir);
+  const { diff } = await m.diffFile(dir, { path: 'f.txt', kind: 'unstaged', context: 10 });
+  const [file] = parseDiff(diff);
+  const hunk = file.hunks[0];
+  // Discard only the e -> E change.
+  const sel = selectLines(hunk, (l) => (l.t === '-' && l.text === 'e') || (l.t === '+' && l.text === 'E'));
+  await m.applyPatch(dir, { patch: buildPatch(file, [{ hunk, lines: sel }], true), reverse: true });
+  assert.equal(read(), 'a\nB\nc\nd\ne\nnew\n');
+});

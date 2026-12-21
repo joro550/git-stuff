@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="gitstuff-token" content="__GITSTUFF_TOKEN__" />
+  <title>gitstuff</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='M8 1l7 7-7 7-7-7z' fill='%234f9cf7'/></svg>" />
+  <script>
+    // Apply the theme before CSS loads to avoid a flash. `?theme=nord` also sets and remembers it.
+    (function () {
+      var q = new URLSearchParams(location.search).get('theme');
+      if (q && /^[a-z]+$/.test(q)) localStorage.setItem('theme', q);
+      document.documentElement.dataset.theme = localStorage.getItem('theme') || 'dark';
+    })();
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
