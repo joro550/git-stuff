@@ -10,6 +10,8 @@
   import { openRepo } from '../lib/session.js';
   import { forgeLabel } from '../lib/stacks.js';
   import { reviewProgressKey, loadReviewProgress, saveReviewProgress } from '../lib/review-progress.js';
+  import { reviewDraftKey, loadReviewDrafts, saveReviewDrafts, suggestionBody, publishReviewDrafts } from '../lib/review-drafts.js';
+  import { reviewDependencies } from '../lib/review-dependencies.js';
   import { confirmDialog, formDialog, toast } from '../lib/ui.svelte.js';
   import SplitPane from '../components/SplitPane.svelte';
   import StatusIcon from '../components/StatusIcon.svelte';
@@ -28,6 +30,11 @@
   let list = $state.raw(null); // prList result
   let listError = $state(null);
   let filter = $state('');
+  let stateFilter = $state('all');
+  let failedOnly = $state(false);
+  let checkResults = $state.raw({});
+  let checksLoading = $state(false);
+  let showDependencies = $state(false);
   let showInbox = $state(false);
   let inbox = $state.raw(null);
   let inboxLoading = $state(false);
@@ -48,6 +55,10 @@
   let ciError = $state(null);
   let reviewed = $state([]);
   let progressKey = $state(null);
+  let draftKey = $state(null);
+  let drafts = $state.raw([]);
+  let draftError = $state(null);
+  let submittingDrafts = $state(false);
 
   const target = $derived(number != null ? { number } : null);
   const word = $derived(list?.forge?.type === 'gitlab' ? 'merge request' : 'pull request');
@@ -56,7 +67,9 @@
   async function loadList() {
     try {
       list = await api('prList');
+      checkResults = {};
       listError = null;
+      if (failedOnly && !showInbox) loadFilterChecks();
     } catch (err) {
       listError = err.message;
     }
@@ -67,6 +80,7 @@
     inboxLoading = true;
     inboxError = null;
     inbox = [];
+    checkResults = {};
     try {
       const { recent } = await api('recentRepos', {}, { repo: null });
       for (let i = 0; i < recent.length; i += 4) {
@@ -84,6 +98,7 @@
       inboxError = err.message;
     } finally {
       inboxLoading = false;
+      if (failedOnly) loadFilterChecks();
     }
   }
 
@@ -93,10 +108,44 @@
   }
 
   const shown = $derived.by(() => {
-    const q = filter.trim().toLowerCase();
-    const prs = list?.prs || [];
-    return q ? prs.filter((p) => `${p.ref} ${p.title} ${p.head} ${p.base} ${p.author || ''}`.toLowerCase().includes(q)) : prs;
+    return (list?.prs || []).filter((p) => matchesFilter(p, app.repo));
   });
+  const dependencies = $derived(reviewDependencies(shown));
+
+  function checkKey(repo, number) {
+    return JSON.stringify([repo, String(number)]);
+  }
+
+  function matchesFilter(pr, repo, repoName = '') {
+    const q = filter.trim().toLowerCase();
+    const text = `${repo} ${repoName} ${pr.ref} ${pr.title} ${pr.head || ''} ${pr.base || ''} ${pr.author || ''}`.toLowerCase();
+    return (!q || text.includes(q)) && (stateFilter === 'all' || pr.state === stateFilter)
+      && (!failedOnly || checkResults[checkKey(repo, pr.number)]?.failed);
+  }
+
+  async function loadFilterChecks() {
+    if (checksLoading) return;
+    checksLoading = true;
+    const entries = showInbox
+      ? (inbox || []).flatMap((g) => (g.prs || []).map((p) => ({ repo: g.repo.path, number: p.number })))
+      : (list?.prs || []).map((p) => ({ repo: app.repo, number: p.number }));
+    try {
+      for (let i = 0; i < entries.length; i += 4) {
+        await Promise.all(entries.slice(i, i + 4).map(async ({ repo, number }) => {
+          const key = checkKey(repo, number);
+          try {
+            const result = await api('prStatus', { number }, { repo });
+            const failed = result.checks.some((c) => ['failure', 'failed', 'error', 'cancelled', 'canceled', 'timed_out', 'action_required', 'rejected', 'broken'].includes(String(c.status || '').toLowerCase()));
+            checkResults = { ...checkResults, [key]: { failed, warning: result.warnings.length > 0 } };
+          } catch (err) {
+            checkResults = { ...checkResults, [key]: { failed: false, error: err.message } };
+          }
+        }));
+      }
+    } finally {
+      checksLoading = false;
+    }
+  }
 
   function hash() {
     replaceHash('review', number != null ? { number, ...(active ? { file: active } : {}) } : {});
@@ -135,6 +184,17 @@
       data = r;
       files = cmp.files;
       mergeBase = cmp.mergeBase;
+      const nextDraftKey = reviewDraftKey(app.repo, r.forge, r.pr.number);
+      if (nextDraftKey !== draftKey) {
+        draftKey = nextDraftKey;
+        try {
+          drafts = loadReviewDrafts(localStorage, draftKey);
+          draftError = null;
+        } catch (err) {
+          drafts = [];
+          draftError = `Could not restore review drafts: ${err.message}`;
+        }
+      }
       const previousKey = progressKey;
       progressKey = reviewProgressKey(app.repo, r, cmp.mergeBase);
       if (progressKey !== previousKey) {
@@ -212,6 +272,59 @@
     saveProgress();
   }
 
+  function updateDrafts(next) {
+    if (draftError || !draftKey) {
+      toast(draftError || 'Review drafts are unavailable', 'error');
+      return false;
+    }
+    try {
+      saveReviewDrafts(localStorage, draftKey, next);
+      drafts = next;
+      return true;
+    } catch (err) {
+      toast(`Could not save review drafts: ${err.message}`, 'error');
+      return false;
+    }
+  }
+
+  async function editDraft(draft) {
+    const values = await formDialog('Edit draft comment', [
+      { name: 'body', label: 'Comment', type: 'textarea', rows: 6, value: draft.body },
+    ], { confirmLabel: 'Save draft', validate: (v) => v.body.trim() ? null : 'Write a comment first' });
+    if (values) updateDrafts(drafts.map((d) => d.id === draft.id ? { ...d, body: values.body } : d));
+  }
+
+  async function submitDrafts() {
+    if (!drafts.length || submittingDrafts) return;
+    if (!(await confirmDialog(`Submit ${drafts.length} draft comment(s)?`, 'Comments are posted individually. If one fails, remaining drafts stay on this device.', { confirmLabel: 'Submit comments' }))) return;
+    const selected = number;
+    const key = draftKey;
+    const pr = data.pr;
+    submittingDrafts = true;
+    try {
+      const posted = await publishReviewDrafts(drafts, {
+        post: async (draft) => {
+          if (draft.sha !== pr.sha || draft.baseSha !== pr.baseSha) throw new Error('The PR diff changed. Review or remove the outdated drafts before submitting.');
+          if (draft.kind === 'general') {
+            const current = await api('prStatus', { number: selected });
+            if (current.sha !== draft.sha) throw new Error('The PR head changed. Reload before submitting.');
+            await api('prComment', { number: selected, body: draft.body });
+          } else {
+            await api('prInlineComment', { ...draft, number: selected });
+          }
+        },
+        save: (remaining) => saveReviewDrafts(localStorage, key, remaining),
+        onChange: (remaining) => { if (number === selected && draftKey === key) drafts = remaining; },
+      });
+      toast(`Submitted ${posted} comment(s)`, 'success');
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      submittingDrafts = false;
+      if (number === selected) await load();
+    }
+  }
+
   const threads = $derived(data?.threads || []);
   const unresolved = $derived(threads.filter((t) => t.resolvable && !t.resolved).length);
   const fileNames = $derived(new Set(files.map((f) => f.path)));
@@ -285,14 +398,31 @@
       if (index < 0 || !Number.isSafeInteger(line) || line < 1) return;
       const oldLine = Number(cells[0]?.textContent) || null;
       const newLine = Number(cells[1]?.textContent) || null;
+      const lineText = ctl.files[+row.dataset.f]?.hunks[+row.dataset.h]?.lines[+row.dataset.l]?.text || '';
+      const canSuggest = index === 1;
       const values = await formDialog(`Comment on ${path}:${line}`, [
         { name: 'body', label: 'Comment', type: 'textarea', rows: 4 },
-      ], { confirmLabel: 'Post comment', validate: (v) => v.body.trim() ? null : 'Write a comment first' });
+        ...(canSuggest ? [
+          { name: 'suggest', label: 'Suggest a replacement for this line', type: 'checkbox' },
+          { name: 'replacement', label: 'Replacement text (used only when suggesting)', type: 'textarea', rows: 3, value: lineText },
+        ] : []),
+        { name: 'delivery', label: 'Send', type: 'radio', value: 'draft', options: [
+          { value: 'draft', label: 'Save as local draft' }, { value: 'now', label: 'Post immediately' },
+        ] },
+      ], { confirmLabel: 'Continue', validate: (v) => {
+        if (!v.body.trim() && !v.suggest) return 'Write a comment or suggest a replacement';
+        if (v.suggest && /^`{3,}/m.test(v.replacement)) return 'Suggested code cannot contain a line starting with three backticks';
+        return null;
+      } });
       if (!values || number !== selected) return;
-      const ok = await act('prInlineComment', {
-        number: selected, sha: current.pr.sha, baseSha: current.pr.baseSha, path, oldPath: file?.oldPath || path,
-        side: index === 0 ? 'old' : 'new', line, oldLine, newLine, body: values.body,
-      }, { success: 'Comment posted', refresh: false });
+      const body = values.suggest ? suggestionBody(values.body, values.replacement, current.forge.type) : values.body;
+      const payload = { sha: current.pr.sha, baseSha: current.pr.baseSha, path, oldPath: file?.oldPath || path,
+        side: index === 0 ? 'old' : 'new', line, oldLine, newLine, body };
+      if (values.delivery === 'draft') {
+        if (updateDrafts([...drafts, { ...payload, id: crypto.randomUUID() }])) toast('Draft saved on this device', 'success');
+        return;
+      }
+      const ok = await act('prInlineComment', { number: selected, ...payload }, { success: 'Comment posted', refresh: false });
       if (ok && number === selected) await load();
     };
     root.addEventListener('click', onLine);
@@ -309,6 +439,15 @@
     if (await act('prComment', { ...target, body: newComment }, { success: 'Comment posted', refresh: false })) {
       newComment = '';
       load();
+    }
+  }
+
+  function draftGeneralComment() {
+    if (!newComment.trim() || !data?.pr.sha) return;
+    const draft = { id: crypto.randomUUID(), kind: 'general', sha: data.pr.sha, baseSha: data.pr.baseSha, body: newComment };
+    if (updateDrafts([...drafts, draft])) {
+      newComment = '';
+      toast('Draft saved on this device', 'success');
     }
   }
 
@@ -428,6 +567,22 @@
   </div>
 {/snippet}
 
+{#snippet filters()}
+  <div class="flex flex-wrap gap-2">
+    <input class="input input-sm flex-1 min-w-48" placeholder="Filter by repository, author, title, branch or number" bind:value={filter} />
+    <select class="select select-sm" aria-label="Pull request status" bind:value={stateFilter}>
+      <option value="all">All statuses</option><option value="open">Open</option><option value="draft">Draft</option>
+    </select>
+    <label class="label text-sm"><input type="checkbox" class="checkbox checkbox-sm" bind:checked={failedOnly} onchange={() => { if (failedOnly) loadFilterChecks(); }} /> Failed checks</label>
+  </div>
+  {#if failedOnly}
+    <div class="text-xs opacity-70">{checksLoading ? 'Loading checks…' : 'Only known failing checks are shown; unavailable checks are excluded.'}
+      {#if !checksLoading}<button class="link" onclick={loadFilterChecks}>Refresh checks</button>{/if}
+      {#if Object.values(checkResults).some((r) => r.error || r.warning)}<span class="text-warning"> Some checks could not be verified.</span>{/if}
+    </div>
+  {/if}
+{/snippet}
+
 <div class="pane" data-review>
   <div class="pane-toolbar">
     {#if number != null}
@@ -435,6 +590,7 @@
       {#if data}
         <a class="link text-sm truncate" href={data.pr.url} target="_blank" rel="noopener" title="Open on {forgeLabel(data.forge)}">{data.pr.ref} {data.pr.title} ↗</a>
         <span class="badge badge-sm {unresolved ? 'badge-warning' : 'badge-success'} badge-soft whitespace-nowrap">{unresolved} unresolved</span>
+        {#if drafts.length}<button class="btn btn-sm" disabled={submittingDrafts} onclick={() => { showGeneral(); }}>{drafts.length} drafts</button>{/if}
         <button class="btn btn-sm" data-pr-approve onclick={approve}>Approve</button>
         <button class="btn btn-sm" data-pr-request-changes disabled={data.pr.state !== 'open'} onclick={requestChanges}>Request changes</button>
         <button class="btn btn-sm btn-primary" data-pr-merge onclick={merge}>Complete</button>
@@ -455,19 +611,20 @@
     <div class="pane-scroll p-3 flex flex-col gap-3 max-w-5xl">
       <p class="text-sm opacity-70">Review requests from recently opened repositories. Refresh to check again.</p>
       {#if inboxError}<ErrorBox message={inboxError} />{/if}
+      {@render filters()}
       {#each inbox || [] as group (group.repo.path)}
         <div class="rounded-box border border-base-300 p-3">
           <div class="font-semibold">{group.repo.name}</div>
           {#if group.error}
             <div class="text-warning text-sm">{group.error}</div>
           {:else}
-            {#each group.prs as pr (pr.number)}
+            {#each group.prs.filter((pr) => matchesFilter(pr, group.repo.path, group.repo.name)) as pr (pr.number)}
               <div class="flex flex-wrap gap-2 items-center py-1 text-sm">
                 <button class="link text-left" onclick={() => openRepo(group.repo.path, { view: 'review', params: { number: pr.number } })}>{pr.ref} {pr.title}</button>
                 {#if pr.author}<span class="opacity-60">· {pr.author}</span>{/if}
                 {#if /^https?:\/\//i.test(pr.url || '')}<a class="link opacity-70" href={pr.url} target="_blank" rel="noopener">Open on host ↗</a>{/if}
               </div>
-            {:else}<div class="text-sm opacity-60">No pending review requests.</div>{/each}
+            {:else}<div class="text-sm opacity-60">{group.prs.length ? 'No matching review requests.' : 'No pending review requests.'}</div>{/each}
             {#if group.truncated}<div class="text-warning text-xs">More results may be available on the host.</div>{/if}
           {/if}
         </div>
@@ -487,16 +644,21 @@
         {@render setupHint(list.forge)}
       {:else}
         <div class="p-3 pb-0 max-w-5xl">
-          <input class="input input-sm w-full" placeholder="Filter by title, branch, author or number" bind:value={filter} />
+          {@render filters()}
+          <button class="btn btn-xs mt-2" onclick={() => showDependencies = !showDependencies}>{showDependencies ? 'List view' : 'Dependency view'}</button>
+          {#if showDependencies}<p class="text-xs opacity-60">Inferred from open PR source and target branches; merge parents before children. Ambiguous branch names are not linked.</p>{/if}
         </div>
         <div class="p-3 flex flex-col max-w-5xl" data-pr-list>
-          {#each shown as p (p.number)}
-            <button class="flex items-center gap-3 px-3 py-2 text-left border-b border-base-300 hover:bg-base-content/5" data-pr={p.number} onclick={() => select(p.number)}>
+          {#each (showDependencies ? dependencies : shown.map((pr) => ({ pr, depth: 0, parent: null, cycle: false }))) as row (row.pr.number)}
+            {@const p = row.pr}
+            <button class="flex items-center gap-3 px-3 py-2 text-left border-b border-base-300 hover:bg-base-content/5" style:padding-left="{12 + row.depth * 22}px" data-pr={p.number} onclick={() => select(p.number)}>
+              {#if showDependencies && row.depth}<span class="opacity-50">└</span>{/if}
               <span class="font-mono text-sm opacity-70 w-14 flex-none">{p.ref}</span>
               <span class="flex-1 min-w-0">
                 <span class="flex items-center gap-2">
                   <span class="font-semibold truncate">{p.title}</span>
                   {#if p.state === 'draft'}<Badge kind={STATE_KIND[p.state]}>draft</Badge>{/if}
+                  {#if showDependencies && row.cycle}<Badge kind="danger">cyclic dependency</Badge>{/if}
                   {#if p.local}<Badge kind="head" title="You have this branch locally ({p.local})">local</Badge>{/if}
                 </span>
                 <span class="block text-xs opacity-60 truncate">
@@ -596,6 +758,25 @@
             {/if}
           {:else}
             <div class="p-3 flex flex-col gap-2 max-w-3xl">
+              {#if draftError}<ErrorBox message={draftError} />{/if}
+              {#if drafts.length}
+                <details class="collapse collapse-arrow bg-base-200" open>
+                  <summary class="collapse-title text-sm font-semibold">Local draft comments ({drafts.length})</summary>
+                  <div class="collapse-content flex flex-col gap-2">
+                    {#each drafts as draft (draft.id)}
+                      <div class="border border-base-300 rounded-box p-2 text-sm">
+                        <div class="font-semibold">{draft.kind === 'general' ? 'General comment' : `${draft.path}:${draft.line} (${draft.side})`}{#if draft.sha !== data.pr.sha || draft.baseSha !== data.pr.baseSha} · outdated{/if}</div>
+                        <pre class="whitespace-pre-wrap break-words">{draft.body}</pre>
+                        <div class="flex gap-2 mt-1">
+                          <button class="btn btn-xs" disabled={submittingDrafts} onclick={() => editDraft(draft)}>Edit</button>
+                          <button class="btn btn-xs" disabled={submittingDrafts} onclick={() => updateDrafts(drafts.filter((d) => d.id !== draft.id))}>Remove</button>
+                        </div>
+                      </div>
+                    {/each}
+                    <div><button class="btn btn-sm btn-primary" disabled={submittingDrafts} onclick={submitDrafts}>Submit drafts</button></div>
+                  </div>
+                </details>
+              {/if}
               <details class="collapse collapse-arrow bg-base-200" open>
                 <summary class="collapse-title text-sm font-semibold">Checks and merge readiness</summary>
                 <div class="collapse-content text-sm flex flex-col gap-1">
@@ -630,7 +811,7 @@
               <div class="flex flex-col gap-1 mt-2">
                 <textarea class="textarea w-full" rows="3" placeholder="Add a comment to {data.pr.ref}…" bind:value={newComment}
                   onkeydown={(e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && comment()}></textarea>
-                <div><button class="btn btn-sm btn-primary" disabled={!newComment.trim()} onclick={comment}>Comment</button></div>
+                <div class="flex gap-2"><button class="btn btn-sm btn-primary" disabled={!newComment.trim()} onclick={comment}>Comment</button><button class="btn btn-sm" disabled={!newComment.trim() || !data.pr.sha} onclick={draftGeneralComment}>Save draft</button></div>
               </div>
               <p class="text-xs opacity-60">Line comments appear inside each file's changes. Click a line number to start a conversation.</p>
             </div>

@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { createServer } from '../src/server.js';
+import { startNotifier } from '../src/notify.js';
 
 function usage() {
   console.log(`gitstuff - a local web UI for git
@@ -61,6 +62,7 @@ if (!actual) {
   process.exit(1);
 }
 
+startNotifier();
 const url = `http://127.0.0.1:${actual}/${repo ? `#repo=${encodeURIComponent(repo)}` : ''}`;
 console.log(`gitstuff running at http://127.0.0.1:${actual}/`);
 if (repo) console.log(`Repository: ${repo}`);

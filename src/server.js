@@ -7,9 +7,11 @@ import { appMethods, resolveRepo } from './app.js';
 import { repoMethods } from './repo.js';
 import { forgeMethods, forgeAppMethods } from './forge.js';
 import { git } from './git.js';
+import { notifyAppMethods, serveNotifications } from './notify.js';
 
 Object.assign(repoMethods, forgeMethods);
 Object.assign(appMethods, forgeAppMethods);
+Object.assign(appMethods, notifyAppMethods);
 
 const PUBLIC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -73,6 +75,7 @@ export function createServer({ initialRepo = null } = {}) {
         if (provided !== token) return send(res, 401, JSON.stringify({ ok: false, error: 'Invalid session token. Reload the page.' }));
 
         if (req.method === 'GET' && url.pathname === '/api/blob') return serveBlob(url, res);
+        if (req.method === 'GET' && url.pathname === '/api/notifications/stream') return serveNotifications(req, res);
         if (req.method !== 'POST') return send(res, 405, JSON.stringify({ ok: false, error: 'Method not allowed' }));
 
         const method = url.pathname.slice(5);

@@ -13,6 +13,7 @@
   import Spinner from '../components/Spinner.svelte';
   import Empty from '../components/Empty.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
+  import CodeKnowledge from '../components/CodeKnowledge.svelte';
 
   let { params } = $props();
   const IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|ico)$/i;
@@ -27,6 +28,7 @@
   let expanded = $state(new Set(initialExpanded(params.path)));
   let view = $state.raw(null); // { loading | error | image | binary | content | blameHtml ... }
   let highlight = params.line ? +params.line : null;
+  let knowledgePath = $state(null);
 
   function initialExpanded(p) {
     if (!p) return [];
@@ -77,6 +79,7 @@
 
   let req = 0;
   async function openFile(f) {
+    knowledgePath = null;
     selected = f;
     const my = ++req;
     if (IMAGE_RE.test(f)) return (view = { image: blobUrl(rev, f) });
@@ -128,6 +131,7 @@
     contextMenu(e, [
       { label: 'File history / play back', onClick: () => navigate('filehistory', { path: f, ref: rev === 'WORKTREE' ? undefined : rev }) },
       { label: 'Blame', onClick: () => { blame = true; openFile(f); } },
+      { label: 'Code knowledge', onClick: () => { selected = f; knowledgePath = f; } },
       { label: 'Commits touching this file', onClick: () => navigate('history', { path: f }) },
       { label: 'Copy path', onClick: () => copyText(f) },
       rev === 'WORKTREE' ? { label: 'Open file', onClick: () => act('reveal', { path: f }, { refresh: false }) } : null,
@@ -137,6 +141,7 @@
   function dirMenu(e, d) {
     contextMenu(e, [
       { label: 'History of this folder', onClick: () => navigate('history', { path: d.path }) },
+      { label: 'Code knowledge', onClick: () => { selected = null; knowledgePath = d.path; } },
       { label: 'Copy path', onClick: () => copyText(d.path) },
     ]);
   }
@@ -156,6 +161,7 @@
   {#each sortedDirs(n) as d (d.path)}
     <div class="tree-item" role="button" tabindex="-1" style:padding-left="{8 + depth * 14}px" onclick={() => toggleDir(d.path)} oncontextmenu={(e) => dirMenu(e, d)}>
       <span class="inline-block w-3 opacity-50">{expanded.has(d.path) ? '▾' : '▸'}</span> 📁 {d.name}
+      <button class="btn btn-ghost btn-xs ml-auto" title="Code knowledge for {d.path}" onclick={(e) => { e.stopPropagation(); selected = null; knowledgePath = d.path; }}>Knowledge</button>
     </div>
     {#if expanded.has(d.path)}{@render node(d, depth + 1)}{/if}
   {/each}
@@ -169,6 +175,7 @@
         <input class="input input-xs w-36" list="files-revs" title="Revision (branch, tag, SHA, or WORKTREE)" bind:value={revInput} onchange={changeRev} />
         <datalist id="files-revs"><option value="WORKTREE"></option><option value="HEAD"></option>{#each refNames() as n (n)}<option value={n}></option>{/each}</datalist>
         <input type="search" class="input input-xs flex-1" placeholder="Find file…" bind:value={query} />
+        <button class="btn btn-xs" title="Knowledge for the whole repository" onclick={() => { selected = null; knowledgePath = ''; }}>Knowledge</button>
       </div>
       <div class="pane-scroll py-1 text-[12.5px]">
         {#if treeError}
@@ -188,18 +195,24 @@
   {#snippet b()}
     <div class="pane">
       <div class="pane-toolbar">
-        {#if selected}
+        {#if knowledgePath !== null}
+          <b class="truncate">Knowledge: {knowledgePath || 'repository'}</b><span class="flex-1"></span>
+          {#if selected}<button class="btn btn-xs" onclick={() => openFile(selected)}>Back to file</button>{/if}
+        {:else if selected}
           <b class="min-w-0 truncate">{selected}</b>
           <Badge>{rev}</Badge>
           <div class="flex-1"></div>
           <Toggle label="Blame" bind:checked={blame} onchange={() => openFile(selected)} />
+          <button class="btn btn-xs" onclick={() => knowledgePath = selected}>Knowledge</button>
           <button class="btn btn-xs btn-soft btn-primary" onclick={() => navigate('filehistory', { path: selected, ref: rev === 'WORKTREE' ? undefined : rev })}>▶ Play history</button>
           <button class="btn btn-xs" onclick={() => navigate('history', { path: selected })}>Commits</button>
           <button class="btn btn-ghost btn-xs" title="Copy path" onclick={() => copyText(selected)}>⧉</button>
         {/if}
       </div>
       <div class="pane-scroll">
-        {#if !view}
+        {#if knowledgePath !== null}
+          {#key `${rev}:${knowledgePath}`}<CodeKnowledge path={knowledgePath} {rev} />{/key}
+        {:else if !view}
           <Empty text="Select a file" />
         {:else if view.loading}
           <Spinner />

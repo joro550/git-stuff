@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { git, gitOut, safeRef, tokenize, getActivity, clearActivity } from './git.js';
+import { codeKnowledge } from './knowledge.js';
 import {
   FS, LOG_FORMAT, parseLog, parseStatus, parseBranches, BRANCH_FIELDS,
   parseWorktrees, parseBlame, parseNameStatusZ, parseNumstatZ, parseLsTree, parseRemotes,
@@ -747,6 +748,8 @@ export const repoMethods = {
   },
 
   // ----- files -------------------------------------------------------------
+
+  codeKnowledge,
 
   async fileHistory(cwd, p) {
     if (!p.path) throw new Error('Missing path');

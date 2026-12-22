@@ -26,12 +26,12 @@ hooks, credential helpers and SSH keys all apply.
 | **Branches** | Local & remote with upstream, ahead/behind, merged and "gone" status; checkout, create, rename, delete (local & remote), set/unset upstream, fast-forward without checkout, merge, rebase, compare; bulk-delete merged or gone branches |
 | **Worktrees** | List with dirty state, add (new branch / existing / detached), remove, lock, move, prune, open a worktree in gitstuff, reveal in Explorer |
 | **File history player** | Pick a file, then play through each revision like a video: ⏮ ◀ ▶ ⏭, speed control, slider and timeline; the whole file or changes only, scrolls to each change, follows renames; ← → Space keyboard controls |
-| **Files** | Browse the tree at any revision or the working tree, view content, **blame** with age heat, jump to commits |
+| **Files** | Browse the tree at any revision or the working tree, view content, **blame** with age heat, jump to commits, and estimate code knowledge for files or folders |
 | **Search** | `git grep` across the working tree or any revision, regex / case / whole word, path filter |
 | **Stashes** | Create (incl. untracked / staged only / keep index), view files & diffs, apply, pop, drop, branch from stash |
 | **Tags & remotes** | Create annotated/lightweight tags, push, delete locally/remotely; add / rename / edit / prune remotes, open remote in browser |
 | **Compare** | Ahead/behind commits and three-dot file diff between any two refs |
-| **Review** | Review GitHub, GitLab and Azure DevOps pull requests, comment on diff lines, request changes, approve and complete; inspect checks and track files reviewed locally |
+| **Review** | Review GitHub, GitLab and Azure DevOps pull requests, save draft comments and suggest changes, filter reviews, inspect PR dependencies and checks, request changes, approve and complete |
 | **Reflog** | Every position HEAD has been at — recover from bad resets and rebases |
 | **Insights** | Commit counts, contributors, commits per month, weekday × hour heatmap, hotspot files, repo size, `git gc` |
 | **Console & activity** | Run any git command; log of every mutating command gitstuff ran |
@@ -43,9 +43,18 @@ hooks, credential helpers and SSH keys all apply.
 Configure a host and access token under Settings → Code hosting. The Review view shows conversations,
 checks and merge readiness; click a diff line number to start a conversation or mark files reviewed.
 Progress is saved in this browser for the exact verified PR diff and is not shared with the host.
+Line comments can be saved as local drafts or posted immediately; general comments also support local
+drafts. Submit drafts from the conversation panel. They are posted one at a time, so a failed submission
+can leave some posted and others saved locally. Outdated drafts must be removed or recreated against
+the current diff. Suggestions replace the selected new-side line and can include multiple replacement
+lines; applying them is done on the hosting service.
 The Review inbox checks recently opened repositories on demand; refresh it to see updates. Results
 depend on provider access and limits, which are shown in the inbox. GitLab includes assigned reviewers
 who have not approved, while Azure DevOps includes reviewers with no vote.
+The failed-check filter fetches checks on demand; unknown or unavailable results are excluded and
+reported. Dependency view infers relationships from PR source and target branch names, not an
+authoritative hosting-provider dependency graph. Background notifications check recent repositories
+for review requests and PR updates; the first check establishes a baseline.
 
 Completion displays the available checks and conversation warnings, but the hosting service remains
 the authority on merge policies. Some checks or build details may be unavailable due to permissions
@@ -55,6 +64,16 @@ comment before setting the review state and report if that second step fails.
 For connection problems, Settings → Code hosting → Network diagnostics tests reachability without
 the token and offers VPN, DNS, TLS and proxy hints. It does not test authentication or configure a
 proxy, and may not see system VPN or proxy settings.
+
+## Code knowledge
+
+In Files, use **Knowledge** on a file, folder or the repository. The view combines Git blame line
+counts with non-merge commit counts and lets you mark contributors inactive. The unknown percentage
+is the share of analyzed lines attributed to those contributors, not a measure of actual expertise.
+Inactive markings are stored in this browser per repository; identities are grouped by Git email.
+The first analysis is limited to 200 files, with an option to analyze all. Binary files, files over
+1 MiB, symlinks and submodules are excluded and reported; history is capped at 10,000 commits.
+WORKTREE uses committed HEAD and excludes uncommitted changes.
 
 ## Security
 

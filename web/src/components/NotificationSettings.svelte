@@ -33,7 +33,7 @@
   <h3 class="card-title text-base">Notifications</h3>
   <p class="text-sm opacity-70">
     gitstuff can fetch your recent repositories in the background and tell you when a branch has new commits on its remote,
-    a stacked branch needs a sync, or a pull request is approved, gets comments, fails its checks or is merged.
+    a stacked branch needs a sync, a review is requested or updated, or a pull request is approved, gets comments, fails its checks or is merged.
   </p>
   {#if s}
     <div class="flex flex-col gap-2">

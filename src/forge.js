@@ -420,7 +420,7 @@ Object.assign(providers.github, {
     const q = enc(`repo:${f.repo} is:pr is:open review-requested:@me`);
     const result = await request(f, 'GET', `/search/issues?q=${q}&per_page=100&sort=updated&order=desc`);
     return {
-      prs: (result.items || []).map((p) => ({ number: p.number, ref: `#${p.number}`, title: p.title, url: p.html_url, author: p.user?.login || null, updated: p.updated_at || null })),
+      prs: (result.items || []).map((p) => ({ number: p.number, ref: `#${p.number}`, title: p.title, url: p.html_url, author: p.user?.login || null, updated: p.updated_at || null, state: p.draft ? 'draft' : 'open' })),
       truncated: result.total_count > (result.items || []).length || !!result.incomplete_results,
     };
   },
@@ -520,7 +520,7 @@ Object.assign(providers.gitlab, {
     }
     if (approvals.some((a) => typeof a?.user_has_approved !== 'boolean')) throw new Error('GitLab did not report whether you have approved each merge request.');
     return {
-      prs: items.filter((_, i) => !approvals[i].user_has_approved).map((p) => ({ number: p.iid, ref: `!${p.iid}`, title: p.title, url: p.web_url, author: p.author?.username || null, updated: p.updated_at || null })),
+      prs: items.filter((_, i) => !approvals[i].user_has_approved).map((p) => ({ number: p.iid, ref: `!${p.iid}`, title: p.title, url: p.web_url, author: p.author?.username || null, updated: p.updated_at || null, state: p.draft || p.work_in_progress ? 'draft' : 'open' })),
       truncated: items.length === 100,
     };
   },
@@ -587,6 +587,8 @@ Object.assign(providers.azure, {
       prs: items.filter((p) => (p.reviewers || []).some((r) => String(r.id).toLowerCase() === String(id).toLowerCase() && r.vote === 0)).map((p) => ({
         number: p.pullRequestId, ref: `!${p.pullRequestId}`, title: p.title,
         url: `${f.webUrl}/pullrequest/${p.pullRequestId}`, author: p.createdBy?.displayName || null, updated: p.creationDate || null,
+        state: p.isDraft ? 'draft' : 'open',
+        revision: JSON.stringify([p.lastMergeSourceCommit?.commitId, p.lastMergeTargetCommit?.commitId, p.title, p.description, p.isDraft, p.reviewers]),
       })),
       truncated: items.length === 200,
     };
@@ -966,6 +968,17 @@ export const forgeMethods = {
   async prInbox(cwd) {
     const f = await connectedForge(cwd);
     return { forge: publicInfo(f), ...(await providers[f.type].inbox(f)) };
+  },
+
+  async prUpdates(cwd) {
+    const f = await connectedForge(cwd);
+    const items = await providers[f.type].list(f);
+    return {
+      prs: items.filter((pr) => ['open', 'draft'].includes(pr.state)).map((pr) => ({
+        number: pr.number, ref: pr.ref, title: pr.title, url: pr.url,
+        revision: JSON.stringify([pr.sha, pr.baseSha, pr.title, pr.body, pr.state, pr.updated, pr.votes]),
+      })),
+    };
   },
 
   async prRequestChanges(cwd, p) {

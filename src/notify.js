@@ -90,6 +90,9 @@ export async function takeSnapshot(top, { prs = true } = {}) {
 
   let pr = {};
   let forge = null;
+  let reviewInbox = null;
+  let reviewUpdates = null;
+  let reviewError = null;
   if (prs && Object.keys(parents).length) {
     const r = await forgeMethods.stackPRs(top).catch(() => null);
     if (r && !r.forge?.error) {
@@ -99,7 +102,23 @@ export async function takeSnapshot(top, { prs = true } = {}) {
       }
     } else pr = null; // unknown: don't compare
   }
-  return { head, branches, stale, prs: pr, forge };
+  if (prs) {
+    try {
+      const info = await forgeMethods.forgeInfo(top);
+      if (!info.error && info.hasToken) {
+        const [inbox, updates] = await Promise.allSettled([forgeMethods.prInbox(top), forgeMethods.prUpdates(top)]);
+        const errors = [];
+        if (inbox.status === 'fulfilled') reviewInbox = Object.fromEntries(inbox.value.prs.map((item) => [item.number, item]));
+        else errors.push(`inbox: ${inbox.reason.message}`);
+        if (updates.status === 'fulfilled') reviewUpdates = Object.fromEntries(updates.value.prs.map((item) => [item.number, item]));
+        else errors.push(`pull requests: ${updates.reason.message}`);
+        if (errors.length) reviewError = `Review inbox: ${errors.join('; ')}`;
+      }
+    } catch (err) {
+      reviewError = `Review inbox: ${err.message}`;
+    }
+  }
+  return { head, branches, stale, prs: pr, forge, reviewInbox, reviewUpdates, reviewError };
 }
 
 /** Events between two snapshots of the same repository (pure, exported for tests). */
@@ -148,6 +167,25 @@ export function diffSnapshots(repo, prev, next) {
       }
     }
   }
+  if (prev.reviewInbox && next.reviewInbox) {
+    for (const [number, now] of Object.entries(next.reviewInbox)) {
+      const was = prev.reviewInbox[number];
+      const pr = { ...base, kind: 'review-request', level: 'info', url: now.url, pr: now.ref, number: now.number };
+      if (!was) out.push({ ...pr, title: `Review requested on ${now.ref}`, body: now.title });
+      else if ((now.revision || now.updated) && (was.revision || was.updated) && (now.revision || now.updated) !== (was.revision || was.updated)) {
+        out.push({ ...pr, title: `${now.ref} changed`, body: now.title });
+      }
+    }
+  }
+  if (prev.reviewUpdates && next.reviewUpdates) {
+    for (const [number, now] of Object.entries(next.reviewUpdates)) {
+      if (next.reviewInbox?.[number]) continue;
+      const was = prev.reviewUpdates[number];
+      const pr = { ...base, kind: 'review-request', level: 'info', url: now.url, pr: now.ref, number: now.number };
+      if (!was) out.push({ ...pr, title: `New pull request ${now.ref}`, body: now.title });
+      else if (now.revision !== was.revision) out.push({ ...pr, title: `${now.ref} changed`, body: now.title });
+    }
+  }
   return out;
 }
 
@@ -166,6 +204,10 @@ async function checkRepo(dir, { fetch }) {
   const prev = snapshots.get(top);
   // Keep the last known PR state when the code host could not be reached this time.
   if (next.prs === null && prev) next.prs = prev.prs;
+  if (next.reviewInbox === null && prev) next.reviewInbox = prev.reviewInbox;
+  if (next.reviewUpdates === null && prev) next.reviewUpdates = prev.reviewUpdates;
+  if (next.reviewError) repoErrors.set(top, next.reviewError);
+  else if (!fetch && repoErrors.get(top)?.startsWith('Review inbox:')) repoErrors.delete(top);
   snapshots.set(top, next);
   return diffSnapshots(top, prev, next).map(push);
 }

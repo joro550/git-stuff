@@ -483,6 +483,21 @@ test('diffSnapshots: first look is a baseline; then reports PR and branch change
   assert.deepEqual(merged.map((e) => e.kind), ['merged']);
 });
 
+test('review inbox notifications report new requests and updated requests once', () => {
+  const base = { branches: {}, stale: [], prs: {}, reviewInbox: {} };
+  const request = { number: 4, ref: '#4', title: 'Review me', updated: 'one', url: 'https://example.test/4' };
+  const added = { ...base, reviewInbox: { 4: request } };
+  assert.deepEqual(diffSnapshots('/r', base, added).map((e) => e.title), ['Review requested on #4']);
+  const changed = { ...base, reviewInbox: { 4: { ...request, updated: 'two' } } };
+  assert.deepEqual(diffSnapshots('/r', added, changed).map((e) => e.title), ['#4 changed']);
+  assert.deepEqual(diffSnapshots('/r', changed, changed), []);
+  assert.deepEqual(diffSnapshots('/r', changed, { ...base, reviewInbox: null }), []);
+  const first = { ...base, reviewUpdates: { 4: { ...request, revision: 'one' } } };
+  const updated = { ...base, reviewUpdates: { 4: { ...request, revision: 'two' } } };
+  assert.deepEqual(diffSnapshots('/r', first, updated).map((e) => e.title), ['#4 changed']);
+  assert.equal(diffSnapshots('/r', { ...added, reviewUpdates: first.reviewUpdates }, { ...changed, reviewUpdates: updated.reviewUpdates }).length, 1);
+});
+
 test('background check: fetches, notices new upstream commits and stale stacks', async () => {
   resetNotifications();
   const r = await makeRepo({});
