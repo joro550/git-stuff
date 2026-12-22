@@ -25,7 +25,7 @@
   {#if state.loading}
     <div class="flex items-center gap-2 opacity-60"><span class="loading loading-spinner loading-xs"></span> Checking for conflicts…</div>
   {:else if state.unsupported}
-    <div class="opacity-60">Conflict preview needs git 2.38 or newer.</div>
+    <div class="opacity-60">Conflict preview needs git 2.40 or newer.</div>
   {:else if state.error}
     <div class="opacity-60">Could not check for conflicts: {state.error}</div>
   {:else if state.files}

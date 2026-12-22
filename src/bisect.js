@@ -5,6 +5,7 @@ import path from 'node:path';
 import { git, gitOut, safeRef, tokenize } from './git.js';
 
 const RUN_TIMEOUT = 60 * 60 * 1000;
+const FIRST_BAD_LOG = /^# first '?bad'? commit: \[([0-9a-f]+)\]/m;
 
 async function exists(p) {
   try {
@@ -42,7 +43,8 @@ export const bisectMethods = {
     if (!active) return { active: false };
     const refs = await bisectRefs(cwd);
     const log = (await git(cwd, ['bisect', 'log'], { allowFail: true })).stdout;
-    const firstBadSha = log.match(/^# first bad commit: \[([0-9a-f]+)\]/m)?.[1] || null;
+    // git < 2.51 writes "# first bad commit: [sha]"; newer versions quote the term: "# first 'bad' commit".
+    const firstBadSha = log.match(FIRST_BAD_LOG)?.[1] || null;
     const headSha = (await git(cwd, ['rev-parse', '-q', '--verify', 'HEAD'], { allowFail: true })).stdout.trim() || null;
     let remaining = null;
     let steps = null;

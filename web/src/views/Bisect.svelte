@@ -47,7 +47,7 @@
     running = true;
     const r = await act('bisectRun', { command: command.trim() }, { label: `Running “${command.trim()}” on each step` });
     running = false;
-    if (r?.output && !/is the first bad commit/.test(r.output)) outputDialog('Bisect run output', r.output);
+    if (r?.output && !/is the first '?bad'? commit/.test(r.output)) outputDialog('Bisect run output', r.output);
   }
 </script>
 

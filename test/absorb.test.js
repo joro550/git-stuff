@@ -127,7 +127,10 @@ test('changes spanning several commits are not assigned automatically', async ()
   assert.match(plan.files[0].hunks[0].reason, /several commits/);
 });
 
-test('conflict preview: merges, rebases and a whole stack', async () => {
+const [gitMajor, gitMinor] = (await git(os.tmpdir(), ['--version'])).stdout.match(/(\d+)\.(\d+)/).slice(1).map(Number);
+const oldGit = gitMajor < 2 || (gitMajor === 2 && gitMinor < 40);
+
+test('conflict preview: merges, rebases and a whole stack', { skip: oldGit && 'needs git 2.40+ (merge-tree --merge-base)' }, async () => {
   await commit('f.txt', 'start\n', 'f');
   await m.createBranch(dir, { name: 'b1', checkout: true });
   await commit('f.txt', 'b1 version\n', 'b1 edits f');

@@ -1,5 +1,5 @@
 // Conflict preview: work out whether a merge, rebase or stack sync would conflict, without touching
-// the work tree, the index or any branch. Uses `git merge-tree --write-tree` (git 2.38+).
+// the work tree, the index or any branch. Uses `git merge-tree --write-tree --merge-base` (git 2.40+).
 //
 // A rebase is approximated as one three-way merge of the branch's own changes (base..branch) onto
 // the new parent. That catches the same conflicts in nearly all cases; it can't tell which of

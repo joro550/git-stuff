@@ -58,7 +58,7 @@ test('manual bisect: good/bad marks converge on the first bad commit', async () 
 test('automatic bisect runs a command at each step', async () => {
   await m.bisectStart(dir, { bad: 'HEAD', good: ['HEAD~9'] });
   const r = await m.bisectRun(dir, { command: 'git grep -q "^ok" -- value.txt' });
-  assert.match(r.output, /is the first bad commit/);
+  assert.match(r.output, /is the first '?bad'? commit/);
   const s = await m.bisectStatus(dir);
   assert.equal(s.firstBad.subject, 'commit 7');
   await m.bisectReset(dir);
