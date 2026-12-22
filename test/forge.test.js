@@ -45,6 +45,15 @@ function handleGitHub(req, res, url, body) {
     if (body.body != null) pr.body = body.body;
     return json(res, 200, pr);
   }
+  if ((mm = p.match(/^\/repos\/acme\/app\/pulls\/(\d+)\/reviews$/)) && req.method === 'POST') {
+    return json(res, 200, { state: body.event });
+  }
+  if ((mm = p.match(/^\/repos\/acme\/app\/pulls\/(\d+)\/merge$/)) && req.method === 'PUT') {
+    const pr = fake.prs.find((x) => x.number === +mm[1]);
+    pr.state = 'closed';
+    pr.merged_at = new Date().toISOString();
+    return json(res, 200, { merged: true, merge_method: body.merge_method });
+  }
   if (/\/check-runs$/.test(p)) return json(res, 200, { check_runs: [{ status: 'completed', conclusion: 'success' }, { status: 'in_progress', conclusion: null }] });
   if (/\/status$/.test(p)) return json(res, 200, { total_count: 0, state: 'pending' });
   if (/\/reviews$/.test(p)) return json(res, 200, [{ user: { login: 'bob' }, state: 'COMMENTED' }, { user: { login: 'bob' }, state: 'APPROVED' }]);
@@ -63,12 +72,25 @@ function handleGitLab(req, res, url, body) {
     fake.prs.unshift(mr);
     return json(res, 201, mr);
   }
+  if ((mm = p.match(/^\/projects\/group\/sub\/app\/merge_requests\/(\d+)\/approve$/)) && req.method === 'POST') {
+    return json(res, 201, { approved: true });
+  }
+  if ((mm = p.match(/^\/projects\/group\/sub\/app\/merge_requests\/(\d+)\/merge$/)) && req.method === 'PUT') {
+    const mr = fake.prs.find((x) => x.iid === +mm[1]);
+    mr.state = 'merged';
+    return json(res, 200, mr);
+  }
   if ((mm = p.match(/^\/projects\/group\/sub\/app\/merge_requests\/(\d+)$/))) {
     const mr = fake.prs.find((x) => x.iid === +mm[1]);
     if (req.method === 'PUT') {
       if (body.target_branch) mr.target_branch = body.target_branch;
       if (body.description != null) mr.description = body.description;
+      if (p.endsWith('/merge')) {
+        mr.state = 'merged';
+        return json(res, 200, mr);
+      }
     }
+    if (req.method === 'POST' && p.endsWith('/approve')) return json(res, 201, { approved: true });
     return json(res, 200, { ...mr, head_pipeline: { status: 'failed' } });
   }
   if (/\/approvals$/.test(p)) return json(res, 200, { approved: false });
@@ -118,8 +140,10 @@ async function makeRepo(type) {
   await commit('base.txt', 'base\n', 'main 1');
   await g('push', '-q', '-u', 'origin', 'main');
   await m.createBranch(dir, { name: 'b1', checkout: true });
+  await g('config', 'branch.b1.gitstuff-parent', 'main');
   await commit('one.txt', 'one\n', 'Add the one feature\n\nLonger explanation.');
   await m.createBranch(dir, { name: 'b2', checkout: true });
+  await g('config', 'branch.b2.gitstuff-parent', 'b1');
   await commit('two.txt', 'two\n', 'b2 part A');
   await commit('two.txt', 'two!\n', 'b2 part B');
   return { dir, remote, g, commit, cleanup: () => [dir, remote].forEach((d) => fs.rmSync(d, { recursive: true, force: true })) };
@@ -158,7 +182,7 @@ test('GitHub: submit opens one PR per stacked branch targeting its parent, then 
       assert.match(pr.body, /<!-- gitstuff-stack -->[\s\S]*#1 `b1`[\s\S]*#2 `b2`[\s\S]*<!-- \/gitstuff-stack -->/);
     }
     assert.match(pr2.body, /\*\*#2 `b2`\*\* 👈 this PR/);
-    assert.equal((await git(r.remote, ['rev-parse', 'b2'])).stdout.trim(), await r.g('rev-parse', 'b2'), 'branches were pushed');
+    assert.equal((await git(r.remote, ['-c', 'safe.bareRepository=all', 'rev-parse', 'b2'])).stdout.trim(), await r.g('rev-parse', 'b2'), 'branches were pushed');
 
     const status = await m.stackPRs(r.dir);
     assert.equal(status.prs.b1.ref, '#1');
@@ -210,6 +234,22 @@ test('GitLab: merge requests with nested group paths, draft titles and pipeline 
     const status = await m.stackPRs(r.dir);
     assert.equal(status.prs.b2.state, 'draft');
     assert.equal(status.prs.b2.checks, 'failure');
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('approve and complete a pull request from the interface RPC', async () => {
+  fake.prs = [];
+  const r = await makeRepo('github');
+  try {
+    await r.g('push', '-q', '-u', 'origin', 'b1');
+    await m.prCreate(r.dir, { branch: 'b1', base: 'main', title: 'Review me', body: 'Please approve', push: false });
+    const pr = fake.prs[0];
+    assert.equal((await m.prApprove(r.dir, { number: pr.number })).approved, true);
+    assert.equal(fake.seen.includes('POST /gh/repos/acme/app/pulls/1/reviews'), true);
+    assert.equal((await m.prMerge(r.dir, { number: pr.number, method: 'squash' })).merged, true);
+    assert.equal(pr.merged_at !== null, true);
   } finally {
     r.cleanup();
   }

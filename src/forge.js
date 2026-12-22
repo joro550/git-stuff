@@ -13,6 +13,8 @@
 import { git, gitOut, safeRef } from './git.js';
 import { loadStore, saveStore } from './store.js';
 import { readStackConfig, childrenOf, pushBranch, effectiveBase, stackMethods } from './stack.js';
+import { repoMethods } from './repo.js';
+import { appMethods } from './app.js';
 
 const MARK_START = '<!-- gitstuff-stack -->';
 const MARK_END = '<!-- /gitstuff-stack -->';
@@ -239,6 +241,8 @@ const providers = {
     },
     create: (f, { head, base, title, body, draft }) => request(f, 'POST', `/repos/${f.repo}/pulls`, { head, base, title, body, draft: !!draft }).then((p) => ({ number: p.number, ref: `#${p.number}`, url: p.html_url })),
     update: (f, number, { base, body }) => request(f, 'PATCH', `/repos/${f.repo}/pulls/${number}`, { ...(base ? { base } : {}), ...(body != null ? { body } : {}) }),
+    approve: (f, number) => request(f, 'POST', `/repos/${f.repo}/pulls/${number}/reviews`, { event: 'APPROVE' }),
+    merge: (f, number, method) => request(f, 'PUT', `/repos/${f.repo}/pulls/${number}/merge`, { merge_method: method || 'merge' }),
     whoami: (f) => request(f, 'GET', '/user').then((u) => u.login),
   },
   gitlab: {
@@ -272,6 +276,10 @@ const providers = {
       source_branch: head, target_branch: base, title: draft ? `Draft: ${title}` : title, description: body,
     }).then((m) => ({ number: m.iid, ref: `!${m.iid}`, url: m.web_url })),
     update: (f, number, { base, body }) => request(f, 'PUT', `${project(f)}/merge_requests/${number}`, { ...(base ? { target_branch: base } : {}), ...(body != null ? { description: body } : {}) }),
+    approve: (f, number) => request(f, 'POST', `${project(f)}/merge_requests/${number}/approve`),
+    merge: (f, number, method) => request(f, 'PUT', `${project(f)}/merge_requests/${number}/merge`, {
+      squash: method === 'squash',
+    }),
     whoami: (f) => request(f, 'GET', '/user').then((u) => u.username),
 
     async threads(f, pr) {
@@ -341,6 +349,13 @@ const providers = {
     update: (f, number, { base, body }) => request(f, 'PATCH', az(f, `/pullrequests/${number}`), {
       ...(base ? { targetRefName: `refs/heads/${base}` } : {}), ...(body != null ? { description: clipAzure(body) } : {}),
     }),
+    approve: async (f, number) => {
+      const identity = await request(f, 'GET', '/_apis/connectionData?api-version=7.1-preview');
+      const id = identity?.authenticatedUser?.id;
+      if (!id) throw new Error('Could not determine your Azure DevOps identity');
+      return request(f, 'PUT', az(f, `/pullRequests/${number}/reviewers/${enc(id)}`), { vote: 10 });
+    },
+    merge: (f, number) => request(f, 'PATCH', az(f, `/pullRequests/${number}`), { status: 'completed' }),
     whoami: (f) => request(f, 'GET', '/_apis/connectionData?api-version=7.1-preview').then((d) => d?.authenticatedUser?.providerDisplayName || d?.authenticatedUser?.customDisplayName || 'unknown user'),
 
     async threads(f, pr) {
@@ -775,6 +790,23 @@ export const forgeMethods = {
     return true;
   },
 
+  /** Approve a PR/MR as the configured user. p: { number | branch } */
+  async prApprove(cwd, p) {
+    const { f, pr } = await prFor(cwd, p);
+    if (!['open', 'draft'].includes(pr.state)) throw new Error('Only open pull requests can be approved');
+    await providers[f.type].approve(f, pr.number);
+    return { approved: true, ref: pr.ref };
+  },
+
+  /** Complete/merge a PR/MR. p: { number | branch, method? } */
+  async prMerge(cwd, p) {
+    const { f, pr } = await prFor(cwd, p);
+    if (!['open', 'draft'].includes(pr.state)) throw new Error('Only open pull requests can be completed');
+    const method = ['merge', 'squash', 'rebase'].includes(p.method) ? p.method : 'merge';
+    await providers[f.type].merge(f, pr.number, method);
+    return { merged: true, ref: pr.ref };
+  },
+
   /**
    * Push every branch stacked on `branch` (and `branch` itself if it is stacked) and open or update
    * one PR per branch, each targeting its parent branch. p: { branch, draft }
@@ -906,3 +938,6 @@ export const forgeAppMethods = {
     return true;
   },
 };
+
+Object.assign(repoMethods, forgeMethods);
+Object.assign(appMethods, forgeAppMethods);

@@ -5,7 +5,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { appMethods, resolveRepo } from './app.js';
 import { repoMethods } from './repo.js';
+import { forgeMethods, forgeAppMethods } from './forge.js';
 import { git } from './git.js';
+
+Object.assign(repoMethods, forgeMethods);
+Object.assign(appMethods, forgeAppMethods);
 
 const PUBLIC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 

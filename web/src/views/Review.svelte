@@ -8,6 +8,7 @@
   import { splitPath, relTime, fmtDate } from '../lib/format.js';
   import { checkout } from '../lib/actions.js';
   import { forgeLabel } from '../lib/stacks.js';
+  import { confirmDialog, formDialog } from '../lib/ui.svelte.js';
   import SplitPane from '../components/SplitPane.svelte';
   import StatusIcon from '../components/StatusIcon.svelte';
   import DiffView from '../components/DiffView.svelte';
@@ -188,6 +189,42 @@
     }
   }
 
+  async function approve() {
+    if (!(await confirmDialog(`Approve ${data.pr.ref}?`, `This records your approval on ${forgeLabel(data.forge)}.`, { confirmLabel: 'Approve', primary: true }))) return;
+    if (await act('prApprove', target, { success: `Approved ${data.pr.ref}`, refresh: false })) {
+      await load();
+      await loadList();
+    }
+  }
+
+  async function merge() {
+    let method = 'merge';
+    if (data.forge.type === 'github') {
+      const v = await formDialog(`Complete ${data.pr.ref}`, [
+        { name: 'method', label: 'Merge method', type: 'radio', value: 'merge', options: [
+          { value: 'merge', label: 'Create a merge commit' },
+          { value: 'squash', label: 'Squash and merge' },
+          { value: 'rebase', label: 'Rebase and merge' },
+        ] },
+      ], { confirmLabel: 'Complete pull request', primary: true });
+      if (!v) return;
+      method = v.method;
+    } else if (data.forge.type === 'gitlab') {
+      const v = await formDialog(`Complete ${data.pr.ref}`, [
+        { name: 'method', label: 'Merge option', type: 'radio', value: 'merge', options: [
+          { value: 'merge', label: 'Merge normally' },
+          { value: 'squash', label: 'Squash commits' },
+        ] },
+      ], { confirmLabel: 'Complete merge request', primary: true });
+      if (!v) return;
+      method = v.method;
+    } else if (!(await confirmDialog(`Complete ${data.pr.ref}?`, 'This completes the pull request on Azure DevOps.', { confirmLabel: 'Complete pull request', primary: true }))) return;
+
+    if (await act('prMerge', { ...target, method }, { success: `Completed ${data.pr.ref}`, refresh: false })) {
+      await back();
+    }
+  }
+
   async function newPR(branch = null) {
     const r = await modal({ title: `New ${word}`, wide: true, component: NewPullRequest, props: { branch } });
     if (r?.number != null) {
@@ -235,6 +272,8 @@
       {#if data}
         <a class="link text-sm truncate" href={data.pr.url} target="_blank" rel="noopener" title="Open on {forgeLabel(data.forge)}">{data.pr.ref} {data.pr.title} ↗</a>
         <span class="badge badge-sm {unresolved ? 'badge-warning' : 'badge-success'} badge-soft whitespace-nowrap">{unresolved} unresolved</span>
+        <button class="btn btn-sm" data-pr-approve onclick={approve}>Approve</button>
+        <button class="btn btn-sm btn-primary" data-pr-merge onclick={merge}>Complete</button>
       {/if}
     {:else}
       <b>Review</b>
