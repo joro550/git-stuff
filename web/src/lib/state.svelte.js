@@ -7,6 +7,7 @@ export const app = $state({
   refs: [], // cached list of refs for pickers
   platform: 'unknown',
   busy: 0, // number of in-flight mutating actions
+  live: false, // connected to the server's change feed (file watching)
 });
 
 const listeners = {};

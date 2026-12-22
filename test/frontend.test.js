@@ -6,6 +6,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { repoMethods } from '../src/repo.js';
 import { appMethods } from '../src/app.js';
+import { forgeAppMethods } from '../src/forge.js';
+import { dashboardAppMethods } from '../src/dashboard.js';
 
 const root = path.resolve('web/src');
 const files = [];
@@ -51,7 +53,7 @@ test('all relative imports resolve to existing exports', () => {
 });
 
 test('all RPC methods used by the UI exist on the server', () => {
-  const known = new Set([...Object.keys(repoMethods), ...Object.keys(appMethods), 'bootstrap']);
+  const known = new Set([...Object.keys(repoMethods), ...Object.keys(appMethods), ...Object.keys(forgeAppMethods), ...Object.keys(dashboardAppMethods), 'bootstrap']);
   const unknown = [];
   for (const f of files) {
     for (const m of fs.readFileSync(f, 'utf8').matchAll(/\b(?:api|act)\('(\w+)'/g)) {

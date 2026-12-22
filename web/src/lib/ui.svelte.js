@@ -8,7 +8,7 @@ let seq = 0;
 
 export function toast(message, type = 'info', opts = {}) {
   const id = ++seq;
-  ui.toasts.push({ id, message: String(message), type, details: opts.details });
+  ui.toasts.push({ id, message: String(message), type, details: opts.details, action: opts.action });
   const ttl = opts.ttl ?? (type === 'error' ? 10000 : 3500);
   if (ttl) setTimeout(() => dismissToast(id), ttl);
   return { remove: () => dismissToast(id) };

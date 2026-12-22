@@ -1,0 +1,242 @@
+// Pull requests for stacks, against a fake GitHub / GitLab API (no network access needed).
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gitstuff-home-'));
+process.env.GITSTUFF_HOME = home;
+process.env.GITHUB_TOKEN = 'gh-test-token';
+process.env.GITLAB_TOKEN = 'gl-test-token';
+const { git } = await import('../src/git.js');
+const { repoMethods: m } = await import('../src/repo.js');
+const { parseRemoteUrl } = await import('../src/forge.js');
+const { forgeAppMethods } = await import('../src/forge.js');
+
+// ----- fake API ---------------------------------------------------------------------------
+
+const fake = { prs: [], seen: [], authOk: true };
+let api;
+let apiUrl;
+
+function json(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+function handleGitHub(req, res, url, body) {
+  if (req.headers.authorization !== 'Bearer gh-test-token') return json(res, 401, { message: 'Bad credentials' });
+  const p = url.pathname;
+  let mm;
+  if (p === '/user') return json(res, 200, { login: 'ada' });
+  if (p === '/repos/acme/app/pulls' && req.method === 'GET') return json(res, 200, fake.prs);
+  if (p === '/repos/acme/app/pulls' && req.method === 'POST') {
+    if (fake.prs.some((x) => x.head.ref === body.head && x.state === 'open')) return json(res, 422, { message: 'Validation Failed', errors: [{ message: 'A pull request already exists' }] });
+    const n = fake.prs.length + 1;
+    const pr = { number: n, html_url: `https://github.test/acme/app/pull/${n}`, title: body.title, body: body.body, draft: body.draft, state: 'open', merged_at: null, head: { ref: body.head, sha: `sha${n}`, repo: { full_name: 'acme/app' } }, base: { ref: body.base } };
+    fake.prs.unshift(pr);
+    return json(res, 201, pr);
+  }
+  if ((mm = p.match(/^\/repos\/acme\/app\/pulls\/(\d+)$/)) && req.method === 'PATCH') {
+    const pr = fake.prs.find((x) => x.number === +mm[1]);
+    if (body.base) pr.base.ref = body.base;
+    if (body.body != null) pr.body = body.body;
+    return json(res, 200, pr);
+  }
+  if (/\/check-runs$/.test(p)) return json(res, 200, { check_runs: [{ status: 'completed', conclusion: 'success' }, { status: 'in_progress', conclusion: null }] });
+  if (/\/status$/.test(p)) return json(res, 200, { total_count: 0, state: 'pending' });
+  if (/\/reviews$/.test(p)) return json(res, 200, [{ user: { login: 'bob' }, state: 'COMMENTED' }, { user: { login: 'bob' }, state: 'APPROVED' }]);
+  return json(res, 404, { message: `Not Found: ${req.method} ${p}` });
+}
+
+function handleGitLab(req, res, url, body) {
+  if (req.headers['private-token'] !== 'gl-test-token') return json(res, 401, { message: '401 Unauthorized' });
+  const p = decodeURIComponent(url.pathname);
+  let mm;
+  if (p === '/user') return json(res, 200, { username: 'ada' });
+  if (p === '/projects/group/sub/app/merge_requests' && req.method === 'GET') return json(res, 200, fake.prs);
+  if (p === '/projects/group/sub/app/merge_requests' && req.method === 'POST') {
+    const iid = fake.prs.length + 1;
+    const mr = { iid, web_url: `https://gitlab.test/group/sub/app/-/merge_requests/${iid}`, title: body.title, description: body.description, state: 'opened', draft: body.title.startsWith('Draft:'), source_branch: body.source_branch, target_branch: body.target_branch, sha: `sha${iid}` };
+    fake.prs.unshift(mr);
+    return json(res, 201, mr);
+  }
+  if ((mm = p.match(/^\/projects\/group\/sub\/app\/merge_requests\/(\d+)$/))) {
+    const mr = fake.prs.find((x) => x.iid === +mm[1]);
+    if (req.method === 'PUT') {
+      if (body.target_branch) mr.target_branch = body.target_branch;
+      if (body.description != null) mr.description = body.description;
+    }
+    return json(res, 200, { ...mr, head_pipeline: { status: 'failed' } });
+  }
+  if (/\/approvals$/.test(p)) return json(res, 200, { approved: false });
+  return json(res, 404, { message: `Not Found: ${req.method} ${p}` });
+}
+
+before(async () => {
+  api = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      const url = new URL(req.url, 'http://x');
+      const body = raw ? JSON.parse(raw) : {};
+      fake.seen.push(`${req.method} ${url.pathname}`);
+      if (url.pathname.startsWith('/gh')) return handleGitHub(req, res, new URL(req.url.slice(3), 'http://x'), body);
+      if (url.pathname.startsWith('/gl')) return handleGitLab(req, res, new URL(req.url.slice(3), 'http://x'), body);
+      json(res, 404, {});
+    });
+  });
+  await new Promise((r) => api.listen(0, '127.0.0.1', r));
+  apiUrl = `http://127.0.0.1:${api.address().port}`;
+});
+
+after(() => {
+  api.close();
+  fs.rmSync(home, { recursive: true, force: true });
+});
+
+// ----- repo helpers -----------------------------------------------------------------------
+
+async function makeRepo(type) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gitstuff-forge-'));
+  const remote = fs.mkdtempSync(path.join(os.tmpdir(), 'gitstuff-forge-remote-'));
+  const g = async (...args) => (await git(dir, args)).stdout.trim();
+  const commit = async (f, c, msg) => {
+    fs.writeFileSync(path.join(dir, f), c);
+    await g('add', '-A');
+    await g('commit', '-q', '-m', msg);
+  };
+  await git(remote, ['init', '-q', '--bare', '-b', 'main']);
+  await git(dir, ['init', '-q', '-b', 'main']);
+  for (const [k, v] of [['user.name', 'T'], ['user.email', 't@t'], ['core.autocrlf', 'false']]) await g('config', k, v);
+  await g('remote', 'add', 'origin', remote);
+  await g('config', 'gitstuff.forge.type', type);
+  await g('config', 'gitstuff.forge.api', `${apiUrl}/${type === 'github' ? 'gh' : 'gl'}`);
+  await g('config', 'gitstuff.forge.repo', type === 'github' ? 'acme/app' : 'group/sub/app');
+  await commit('base.txt', 'base\n', 'main 1');
+  await g('push', '-q', '-u', 'origin', 'main');
+  await m.createBranch(dir, { name: 'b1', checkout: true });
+  await commit('one.txt', 'one\n', 'Add the one feature\n\nLonger explanation.');
+  await m.createBranch(dir, { name: 'b2', checkout: true });
+  await commit('two.txt', 'two\n', 'b2 part A');
+  await commit('two.txt', 'two!\n', 'b2 part B');
+  return { dir, remote, g, commit, cleanup: () => [dir, remote].forEach((d) => fs.rmSync(d, { recursive: true, force: true })) };
+}
+
+// ----- tests ---------------------------------------------------------------------------------
+
+test('remote URL parsing', () => {
+  assert.deepEqual(parseRemoteUrl('git@github.com:acme/app.git'), { host: 'github.com', path: 'acme/app' });
+  assert.deepEqual(parseRemoteUrl('https://user@gitlab.example.com/group/sub/app.git'), { host: 'gitlab.example.com', path: 'group/sub/app' });
+  assert.deepEqual(parseRemoteUrl('ssh://git@github.com:22/acme/app'), { host: 'github.com', path: 'acme/app' });
+  assert.equal(parseRemoteUrl('C:\\repos\\app'), null);
+});
+
+test('GitHub: submit opens one PR per stacked branch targeting its parent, then lands a merged one', async () => {
+  fake.prs = [];
+  const r = await makeRepo('github');
+  try {
+    const info = await m.forgeInfo(r.dir);
+    assert.equal(info.type, 'github');
+    assert.equal(info.hasToken, true);
+    assert.equal(info.token, undefined, 'token is never sent to the browser');
+    assert.equal((await m.forgeTest(r.dir)).user, 'ada');
+
+    const res = await m.stackSubmit(r.dir, { branch: 'main' });
+    assert.deepEqual(Object.keys(res.prs), ['b1', 'b2']);
+    const [pr2, pr1] = fake.prs;
+    assert.equal(pr1.head.ref, 'b1');
+    assert.equal(pr1.base.ref, 'main');
+    assert.equal(pr1.title, 'Add the one feature');
+    assert.match(pr1.body, /^Longer explanation\./);
+    assert.equal(pr2.base.ref, 'b1', 'second PR targets the first branch');
+    assert.equal(pr2.title, 'B2');
+    assert.match(pr2.body, /- b2 part A\n- b2 part B/);
+    for (const pr of [pr1, pr2]) {
+      assert.match(pr.body, /<!-- gitstuff-stack -->[\s\S]*#1 `b1`[\s\S]*#2 `b2`[\s\S]*<!-- \/gitstuff-stack -->/);
+    }
+    assert.match(pr2.body, /\*\*#2 `b2`\*\* 👈 this PR/);
+    assert.equal((await git(r.remote, ['rev-parse', 'b2'])).stdout.trim(), await r.g('rev-parse', 'b2'), 'branches were pushed');
+
+    const status = await m.stackPRs(r.dir);
+    assert.equal(status.prs.b1.ref, '#1');
+    assert.equal(status.prs.b1.checks, 'pending');
+    assert.equal(status.prs.b1.review, 'approved');
+
+    // Submitting again updates in place (no duplicate PRs, stack section not duplicated).
+    await m.stackSubmit(r.dir, { branch: 'main' });
+    assert.equal(fake.prs.length, 2);
+    assert.equal(pr1.body.split('<!-- gitstuff-stack -->').length, 2);
+
+    // b1 gets squash-merged on the server.
+    const clone = fs.mkdtempSync(path.join(os.tmpdir(), 'gitstuff-forge-clone-'));
+    const c = async (...a) => (await git(clone, a)).stdout.trim();
+    await git(os.tmpdir(), ['clone', '-q', r.remote, clone]);
+    await c('config', 'user.name', 'T');
+    await c('config', 'user.email', 't@t');
+    await c('merge', '-q', '--squash', 'origin/b1');
+    await c('commit', '-q', '-m', 'Add the one feature (#1)');
+    await c('push', '-q', 'origin', 'main');
+    fs.rmSync(clone, { recursive: true, force: true });
+    pr1.state = 'closed';
+    pr1.merged_at = new Date().toISOString();
+    assert.equal((await m.stackPRs(r.dir)).prs.b1.state, 'merged');
+
+    const landed = await m.stackLand(r.dir, { branch: 'b1' });
+    assert.equal(pr2.base.ref, 'main', 'PR above was retargeted before anything else');
+    assert.ok(!landed.stopped, landed.output);
+    assert.equal((await git(r.dir, ['rev-parse', '-q', '--verify', 'refs/heads/b1'], { allowFail: true })).code, 1);
+    assert.equal(await r.g('config', 'branch.b2.gitstuff-parent'), 'main');
+    assert.deepEqual((await r.g('log', '--format=%s', 'main..b2')).split('\n'), ['b2 part B', 'b2 part A']);
+    assert.equal(await r.g('log', '-1', '--format=%s', 'main'), 'Add the one feature (#1)', 'main was updated from the remote');
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('GitLab: merge requests with nested group paths, draft titles and pipeline status', async () => {
+  fake.prs = [];
+  const r = await makeRepo('gitlab');
+  try {
+    await m.stackSubmit(r.dir, { branch: 'main', draft: true });
+    const [mr2, mr1] = fake.prs;
+    assert.equal(mr1.source_branch, 'b1');
+    assert.equal(mr1.target_branch, 'main');
+    assert.equal(mr2.target_branch, 'b1');
+    assert.match(mr1.title, /^Draft: /);
+    assert.match(mr2.description, /\*\*!2 `b2`\*\* 👈 this MR/);
+    const status = await m.stackPRs(r.dir);
+    assert.equal(status.prs.b2.state, 'draft');
+    assert.equal(status.prs.b2.checks, 'failure');
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('missing token / bad token are reported, not thrown, by stackPRs', async () => {
+  const r = await makeRepo('github');
+  const saved = process.env.GITHUB_TOKEN;
+  try {
+    delete process.env.GITHUB_TOKEN;
+    const s = await m.stackPRs(r.dir);
+    assert.equal(s.forge.hasToken, false);
+    process.env.GITHUB_TOKEN = 'wrong';
+    const bad = await m.stackPRs(r.dir);
+    assert.match(bad.forge.error, /401: Bad credentials/);
+  } finally {
+    process.env.GITHUB_TOKEN = saved;
+    r.cleanup();
+  }
+});
+
+test('saved tokens are stored per host and never returned', async () => {
+  await forgeAppMethods.forgeSave({ host: 'gitlab.example.com', type: 'gitlab', token: 'secret' });
+  const { hosts } = await forgeAppMethods.forgeHosts();
+  assert.deepEqual(hosts, [{ host: 'gitlab.example.com', type: 'gitlab', apiUrl: null, hasToken: true }]);
+  assert.ok(!JSON.stringify(hosts).includes('secret'));
+  await assert.rejects(forgeAppMethods.forgeSave({ host: 'https://bad host' }), /host name/);
+  await forgeAppMethods.forgeRemove({ host: 'gitlab.example.com' });
+  assert.deepEqual((await forgeAppMethods.forgeHosts()).hosts, []);
+});

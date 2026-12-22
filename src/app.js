@@ -7,6 +7,9 @@ import { loadStore as loadState, saveStore as saveState } from './store.js';
 
 const knownRepos = new Map();
 
+/** Default folder for browsing and cloning (GITSTUFF_WORKSPACE, e.g. /repos in Docker). */
+export const workspaceDir = () => process.env.GITSTUFF_WORKSPACE || os.homedir();
+
 /** Resolve any path inside a repository to its top-level directory. */
 export async function resolveRepo(dir) {
   if (!dir || typeof dir !== 'string') throw new Error('No repository selected');
@@ -67,7 +70,7 @@ export const appMethods = {
   },
 
   async listDir(p) {
-    const dir = path.resolve(p.path || os.homedir());
+    const dir = path.resolve(p.path || workspaceDir());
     const entries = await fsp.readdir(dir, { withFileTypes: true });
     const dirs = [];
     for (const e of entries) {
@@ -81,7 +84,7 @@ export const appMethods = {
       path: dir,
       parent: parent !== dir ? parent : null,
       isRepo: fs.existsSync(path.join(dir, '.git')),
-      home: os.homedir(),
+      home: workspaceDir(),
       drives: process.platform === 'win32' ? windowsDrives() : [],
       sep: path.sep,
       dirs,
@@ -99,7 +102,7 @@ export const appMethods = {
 
   async cloneRepo(p) {
     const url = safeRef(p.url, 'url');
-    const parent = path.resolve(p.parent || os.homedir());
+    const parent = path.resolve(p.parent || workspaceDir());
     await fsp.mkdir(parent, { recursive: true });
     const name = p.name || path.basename(url).replace(/\.git$/, '');
     const args = ['clone', '--progress'];

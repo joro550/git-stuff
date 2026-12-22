@@ -30,7 +30,7 @@
   }
   const resume = () => act('stackSyncResume', {}, { success: 'Stack synced', label: 'Syncing stack' });
   const cancelSync = () => act('stackSyncCancel', {}, { success: 'Stack sync cancelled' });
-  const bisect = (cmd) => act('run', { command: `bisect ${cmd}` }, { showOutput: true, success: `bisect ${cmd}` });
+  const bisect = (verdict) => act('bisectMark', { verdict }, {});
   const cls = 'alert alert-soft rounded-none border-x-0 border-t-0 py-2';
 </script>
 
@@ -48,6 +48,11 @@
       <button class="btn btn-sm btn-error" onclick={() => ctl('abort')}>Abort</button>
     </div>
   </div>
+{:else if stackSync?.running}
+  <div role="status" class="{cls} alert-info">
+    <span class="loading loading-spinner loading-xs"></span>
+    <span class="flex-1">Syncing stack{stackSync.branch ? ` — ${stackSync.branch}` : ''}…</span>
+  </div>
 {:else if stackSync}
   <div role="alert" class="{cls} alert-warning">
     <span class="flex-1">
@@ -58,7 +63,7 @@
       <button class="btn btn-sm" onclick={cancelSync}>Cancel sync</button>
     </div>
   </div>
-{:else if ov.status.branch.detached && ov.status.branch.oid}
+{:else if ov.status.branch.detached && ov.status.branch.oid && !ov.state.bisecting}
   <div role="alert" class="{cls} alert-info">
     <span class="flex-1">HEAD is detached at {ov.status.branch.oid.slice(0, 7)}. Commits made here are not on any branch.</span>
     <button class="btn btn-sm" onclick={() => createBranch('HEAD')}>Create branch here</button>
@@ -71,7 +76,8 @@
       <button class="btn btn-sm btn-success" onclick={() => bisect('good')}>Good</button>
       <button class="btn btn-sm btn-warning" onclick={() => bisect('bad')}>Bad</button>
       <button class="btn btn-sm" onclick={() => bisect('skip')}>Skip</button>
-      <button class="btn btn-sm btn-error" onclick={() => bisect('reset')}>End bisect</button>
+      <button class="btn btn-sm" onclick={() => navigate('bisect')}>Open Bisect</button>
+      <button class="btn btn-sm btn-error" onclick={() => act('bisectReset', {}, { success: 'Bisect ended' })}>End bisect</button>
     </div>
   </div>
 {/if}

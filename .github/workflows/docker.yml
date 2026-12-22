@@ -1,0 +1,156 @@
+# Test, build and publish the Docker image to Docker Hub.
+#
+# One-time setup (repository Settings -> Secrets and variables -> Actions):
+#   Variable  DOCKERHUB_USERNAME   your Docker Hub user or organisation
+#   Secret    DOCKERHUB_TOKEN      a Docker Hub access token with Read & Write scope
+#   Variable  DOCKERHUB_IMAGE      optional, defaults to <DOCKERHUB_USERNAME>/gitstuff
+#
+# Pushes:   main branch      -> :latest, :main, :sha-<short>
+#           tags v1.2.3      -> :1.2.3, :1.2, :1
+# Pull requests are built and smoke-tested but never pushed.
+
+name: Docker
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  IMAGE: ${{ vars.DOCKERHUB_IMAGE || (vars.DOCKERHUB_USERNAME && format('{0}/gitstuff', vars.DOCKERHUB_USERNAME)) || 'gitstuff' }}
+
+jobs:
+  test:
+    name: Unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci --no-audit --no-fund
+
+      - name: Run tests
+        run: npm test
+
+      - name: Check that the committed frontend build is up to date
+        run: |
+          npm run build
+          if ! git diff --quiet -- public || [ -n "$(git ls-files --others --exclude-standard -- public)" ]; then
+            echo "::error::public/ is out of date. Run 'npm run build' and commit the result."
+            git status --short -- public
+            exit 1
+          fi
+
+  docker:
+    name: Build, smoke test and push
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-qemu-action@v4
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+            type=sha
+
+      # Build for the runner's own platform first, load it into Docker and test it for real.
+      - name: Build image for testing
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          tags: gitstuff:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Smoke test the image
+        run: |
+          # A throwaway repository, mounted the way users mount theirs, owned by the runner user.
+          mkdir -p smoke/demo
+          git -C smoke/demo init -q -b main
+          git -C smoke/demo config user.name "CI"
+          git -C smoke/demo config user.email "ci@example.com"
+          echo "hello" > smoke/demo/README.md
+          git -C smoke/demo add -A
+          git -C smoke/demo commit -q -m "initial commit"
+
+          docker run -d --name gitstuff-smoke \
+            --user "$(id -u):$(id -g)" \
+            -p 127.0.0.1:8080:4567 \
+            -e GITSTUFF_AUTH=ci:secret \
+            -v "$PWD/smoke:/repos" \
+            gitstuff:ci
+
+          # Port 8080 on the host maps to 4567 in the container: also checks the Host header handling.
+          node scripts/smoke-test.mjs http://localhost:8080 /repos/demo ci:secret
+
+          test "$(docker inspect --format '{{.State.Health.Status}}' gitstuff-smoke)" != "unhealthy"
+          # The commit made through the container must be owned by the runner user, not root.
+          test -z "$(find smoke/demo -not -user "$(id -u)" -print -quit)"
+
+      - name: Container logs
+        if: always()
+        run: docker logs gitstuff-smoke || true
+
+      - name: Log in to Docker Hub
+        if: github.event_name != 'pull_request' && vars.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v4
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push (amd64 + arm64)
+        if: github.event_name != 'pull_request' && vars.DOCKERHUB_USERNAME != ''
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          annotations: ${{ steps.meta.outputs.annotations }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: mode=max
+          sbom: true
+
+      - name: Summary
+        if: github.event_name != 'pull_request' && vars.DOCKERHUB_USERNAME != ''
+        run: |
+          {
+            echo "### Pushed to Docker Hub"
+            echo '```'
+            echo "${{ steps.meta.outputs.tags }}"
+            echo '```'
+            echo "Run it: \`docker run --rm -p 127.0.0.1:4567:4567 --user \"\$(id -u):\$(id -g)\" -v ~/code:/repos ${{ env.IMAGE }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"

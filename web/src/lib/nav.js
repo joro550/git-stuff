@@ -18,6 +18,7 @@ export const NAV = [
   { group: 'Tools', items: [
     ['compare', 'Compare', '⇄', 'Diff two branches / commits'],
     ['reflog', 'Reflog', '↺', 'Recover lost commits'],
+    ['bisect', 'Bisect', '⌇', 'Find the commit that introduced a bug'],
     ['insights', 'Insights', '▦', 'Contributors, activity, hotspots'],
     ['console', 'Console', '>_', 'Run any git command'],
     ['activity', 'Activity', '≡', 'Log of commands run by gitstuff'],

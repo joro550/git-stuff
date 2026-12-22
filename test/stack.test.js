@@ -154,6 +154,38 @@ test('deleting a squash-merged branch re-parents children and drops its commits 
   assert.deepEqual(await subjects('main..b2'), ['b2 work']);
 });
 
+test('dropping a removed branch\'s commits works even when the child already contains the new parent tip', async () => {
+  await makeStack(); // main -> b1 -> b2, and b2 already contains main's tip
+  await m.stackRemove(dir, { branch: 'b1', dropCommits: true });
+  await m.deleteBranch(dir, { names: ['b1'], force: true });
+  const b2 = (await m.stacks(dir)).stacks[0].children[0];
+  assert.equal(b2.upToDate, false, 'b1 commits still need dropping');
+  assert.equal(b2.behindParent, 0);
+  await m.stackSync(dir, { branch: 'main' });
+  assert.deepEqual(await subjects('main..b2'), ['b2 work']);
+  assert.equal((await m.stacks(dir)).stacks[0].children[0].upToDate, true);
+});
+
+test('a diverged trunk is not fast-forwarded but the sync still runs', async () => {
+  const remote = fs.mkdtempSync(path.join(os.tmpdir(), 'gitstuff-remote-'));
+  try {
+    await git(remote, ['init', '-q', '--bare']);
+    await makeStack();
+    await g('remote', 'add', 'origin', remote);
+    await g('switch', '-q', 'main');
+    await commit('remote.txt', 'r\n', 'someone else');
+    await g('push', '-q', '-u', 'origin', 'main');
+    await g('reset', '-q', '--hard', 'HEAD~1');
+    await commit('local.txt', 'x\n', 'local only'); // local main and origin/main have diverged
+    const r = await m.stackSync(dir, { branch: 'main', updateRoot: true });
+    assert.match(r.output, /main has diverged from origin\/main/);
+    assert.ok(await contains('main', 'b2'));
+    assert.equal(await g('log', '-1', '--format=%s', 'main'), 'local only');
+  } finally {
+    fs.rmSync(remote, { recursive: true, force: true });
+  }
+});
+
 test('deleting an unmerged middle branch keeps its commits in the children', async () => {
   await makeStack();
   await g('switch', '-q', 'main');

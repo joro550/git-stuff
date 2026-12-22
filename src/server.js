@@ -54,21 +54,66 @@ function readBody(req, limit = 32 * 1024 * 1024) {
   });
 }
 
-export function createServer({ initialRepo = null, token = crypto.randomBytes(24).toString('hex') } = {}) {
-  // The per-process token protects the API from cross-site requests by other web pages.
-  // It is random by default; scripts/dev.js passes a fixed one for the Vite dev server.
-  let port = 0;
+/** Hostname part of a Host header ("localhost:8080" -> "localhost", "[::1]:80" -> "::1"). */
+export function hostName(header) {
+  if (!header) return '';
+  const h = header.trim().toLowerCase();
+  if (h.startsWith('[')) return h.slice(1, h.indexOf(']'));
+  return h.replace(/:\d+$/, '');
+}
 
-  const allowedHost = (host) => {
-    if (!host) return false;
-    return host === `127.0.0.1:${port}` || host === `localhost:${port}` || host === `[::1]:${port}`;
+function parseAuth(spec) {
+  if (!spec) return null;
+  const i = spec.indexOf(':');
+  return i === -1 ? { user: 'gitstuff', pass: spec } : { user: spec.slice(0, i), pass: spec.slice(i + 1) };
+}
+
+function safeEqual(a, b) {
+  const x = Buffer.from(String(a));
+  const y = Buffer.from(String(b));
+  return x.length === y.length && crypto.timingSafeEqual(x, y);
+}
+
+/**
+ * options:
+ *   initialRepo   repository to open when the page loads
+ *   token         API session token (random by default; scripts/dev.js passes a fixed one)
+ *   allowedHosts  extra host names accepted in the Host header (e.g. a NAS name when running in Docker)
+ *   auth          "user:password" or "password": require HTTP basic auth on every request
+ */
+export function createServer({
+  initialRepo = null,
+  token = crypto.randomBytes(24).toString('hex'),
+  allowedHosts = [],
+  auth = null,
+} = {}) {
+  // The per-process token protects the API from cross-site requests by other web pages.
+  // The Host check blocks DNS rebinding (a hostile domain resolving to this machine). Any port is
+  // fine: with Docker the browser-side port often differs from the one we listen on.
+  const hosts = new Set(['127.0.0.1', 'localhost', '::1', ...allowedHosts.map((h) => hostName(h)).filter(Boolean)]);
+  const allowedHost = (header) => hosts.has(hostName(header));
+  const credentials = parseAuth(auth);
+
+  const authorized = (req) => {
+    if (!credentials) return true;
+    const m = String(req.headers.authorization || '').match(/^Basic\s+(.+)$/i);
+    if (!m) return false;
+    const decoded = Buffer.from(m[1], 'base64').toString('utf8');
+    const i = decoded.indexOf(':');
+    return i !== -1 && safeEqual(decoded.slice(0, i), credentials.user) && safeEqual(decoded.slice(i + 1), credentials.pass);
   };
 
   const server = http.createServer(async (req, res) => {
     try {
-      // Guard against DNS-rebinding attacks.
-      if (!allowedHost(req.headers.host)) return send(res, 403, 'Forbidden', 'text/plain');
+      if (!allowedHost(req.headers.host)) {
+        return send(res, 403, `Forbidden: unexpected host "${hostName(req.headers.host)}". Add it with --allowed-hosts / GITSTUFF_ALLOWED_HOSTS.`, 'text/plain');
+      }
       const url = new URL(req.url, `http://${req.headers.host}`);
+      if (url.pathname === '/healthz') return send(res, 200, 'ok', 'text/plain');
+      if (!authorized(req)) {
+        res.writeHead(401, { 'WWW-Authenticate': 'Basic realm="gitstuff", charset="UTF-8"', 'Content-Type': 'text/plain' });
+        return res.end('Authentication required');
+      }
 
       if (url.pathname.startsWith('/api/')) {
         const provided = req.headers['x-gitstuff-token'] || url.searchParams.get('token');
@@ -145,8 +190,7 @@ export function createServer({ initialRepo = null, token = crypto.randomBytes(24
         server.once('error', onError);
         server.listen(p, host, () => {
           server.off('error', onError);
-          port = server.address().port;
-          resolve(port);
+          resolve(server.address().port);
         });
       });
     },

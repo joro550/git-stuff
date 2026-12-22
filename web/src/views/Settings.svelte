@@ -4,6 +4,7 @@
   import { app } from '../lib/state.svelte.js';
   import { formDialog, confirmDialog } from '../lib/ui.svelte.js';
   import Badge from '../components/Badge.svelte';
+  import CodeHosting from '../components/CodeHosting.svelte';
   import Spinner from '../components/Spinner.svelte';
   import Empty from '../components/Empty.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
@@ -96,6 +97,8 @@
           <div class="text-xs opacity-60">Currently committing as: {app.overview?.user.name || '(unset)'} &lt;{app.overview?.user.email || 'unset'}&gt;</div>
           <div class="card-actions"><button class="btn btn-primary btn-sm" onclick={saveIdentity}>Save identity</button></div>
         </div></div>
+
+        <CodeHosting />
 
         <div class="card card-border bg-base-200"><div class="card-body p-5 gap-3">
           <h3 class="card-title text-base">Recommended settings</h3>

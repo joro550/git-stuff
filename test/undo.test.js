@@ -75,7 +75,9 @@ test('undo branch delete, rename and create (including stack parent config)', as
   assert.equal(await g('rev-parse', 'feat'), featSha);
   assert.equal((await git(dir, ['rev-parse', '-q', '--verify', 'refs/heads/feature'], { allowFail: true })).code, 1);
 
-  await undo(); // the createBranch (with checkout) from the start
+  // Undoing the original "create branch" would delete a commit made on it since, so it asks first.
+  await assert.rejects(undo(), /feat has moved since/);
+  await undo({ force: true });
   assert.equal((await git(dir, ['rev-parse', '-q', '--verify', 'refs/heads/feat'], { allowFail: true })).code, 1);
   assert.equal(await g('branch', '--show-current'), 'main');
 });

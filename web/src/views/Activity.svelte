@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
   import { api } from '../lib/api.js';
   import { useRefresh } from '../lib/state.svelte.js';
-  import { copyText } from '../lib/ui.svelte.js';
+  import { copyText, confirmDialog } from '../lib/ui.svelte.js';
+  import { undoLast } from '../lib/undo.js';
   import { relTime } from '../lib/format.js';
   import Badge from '../components/Badge.svelte';
   import Spinner from '../components/Spinner.svelte';
@@ -13,10 +14,11 @@
   let entries = $state.raw(null);
   let error = $state(null);
   let open = $state({});
+  let undos = $state.raw(null);
 
   async function load() {
     try {
-      entries = (await api('activity')).entries;
+      [entries, undos] = await Promise.all([api('activity').then((r) => r.entries), api('undoList')]);
       error = null;
     } catch (err) {
       error = err.message;
@@ -29,6 +31,12 @@
     await api('clearActivity');
     load();
   }
+
+  async function forgetUndo() {
+    if (!(await confirmDialog('Clear undo history?', 'Operations done so far can no longer be undone from gitstuff (the reflog still has them).', { confirmLabel: 'Clear' }))) return;
+    await api('undoClear');
+    load();
+  }
 </script>
 
 <div class="pane">
@@ -39,6 +47,24 @@
     <button class="btn btn-xs" onclick={clear}>Clear</button>
   </div>
   <div class="pane-scroll">
+    {#if undos?.entries.length}
+      <div class="m-3 card card-border bg-base-200">
+        <div class="card-body p-3 gap-1">
+          <div class="flex items-center gap-2">
+            <h3 class="font-semibold flex-1">Undo history <span class="text-xs font-normal opacity-60">newest first · undo one step at a time with Ctrl+Z</span></h3>
+            <button class="btn btn-ghost btn-xs" onclick={forgetUndo}>Clear</button>
+          </div>
+          {#each undos.entries.slice(0, 15) as u, i (u.id)}
+            <div class="flex items-center gap-2 text-sm {i ? 'opacity-60' : ''}">
+              <span class="flex-1 truncate">{u.label}</span>
+              <span class="text-xs opacity-60">{relTime(u.time)}</span>
+              {#if i === 0}<button class="btn btn-xs btn-primary" onclick={() => undoLast(u.id)}>↶ Undo</button>{/if}
+            </div>
+          {/each}
+          {#if undos.pending}<div class="text-xs text-warning">Paused: {undos.pending.label} (undoable once it finishes)</div>{/if}
+        </div>
+      </div>
+    {/if}
     {#if error}
       <ErrorBox message={error} />
     {:else if !entries}

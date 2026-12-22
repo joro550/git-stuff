@@ -16,6 +16,8 @@
   import Spinner from '../components/Spinner.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
   import CommitBox from './CommitBox.svelte';
+  import ConflictEditor from '../components/ConflictEditor.svelte';
+  import { parseConflicts } from '../lib/conflicts.js';
 
   const IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|ico)$/i;
   const key = (f) => `${f.kind}:${f.path}`;
@@ -345,15 +347,19 @@
           <div class="flex flex-wrap items-center gap-2 p-3">
             <span class="opacity-70">Conflict: {f.status} ({s?.conflicted.find((c) => c.path === f.path)?.kind || ''})</span>
             <div class="flex-1"></div>
-            <button class="btn btn-sm" onclick={() => act('resolveConflict', { path: f.path, side: 'ours' }, { success: 'Used our version' })}>Use ours (current)</button>
-            <button class="btn btn-sm" onclick={() => act('resolveConflict', { path: f.path, side: 'theirs' }, { success: 'Used their version' })}>Use theirs (incoming)</button>
+            <button class="btn btn-sm" onclick={() => act('resolveConflict', { path: f.path, side: 'ours' }, { success: 'Used our version' })}>Whole file: ours</button>
+            <button class="btn btn-sm" onclick={() => act('resolveConflict', { path: f.path, side: 'theirs' }, { success: 'Used their version' })}>Whole file: theirs</button>
             <button class="btn btn-sm" onclick={() => act('reveal', { path: f.path }, { refresh: false })}>Open in editor</button>
             <button class="btn btn-sm btn-primary" onclick={() => act('resolveConflict', { path: f.path }, { success: 'Marked resolved' })}>Mark resolved</button>
           </div>
           {#if result.content == null}
             <Empty text={result.binary ? 'Binary file — choose ours or theirs.' : result.missing ? 'File deleted on one side — choose a version.' : 'Cannot display file'} />
+          {:else if parseConflicts(result.content)}
+            {#key result.f.path + result.content}
+              <ConflictEditor path={result.f.path} content={result.content} />
+            {/key}
           {:else}
-            <div class="flex gap-2 px-3 pb-2 text-xs"><span class="cf-ours rounded px-1.5">ours / current</span><span class="cf-theirs rounded px-1.5">theirs / incoming</span></div>
+            <div class="px-3 pb-2 text-xs opacity-70">No conflict markers left in this file. Check it, then mark it resolved.</div>
             {#key conflictHtml}
               <div class="diffview diff-single conflict-view" use:scrollToMarker>
                 <table class="diff-table">{@html conflictHtml}</table>

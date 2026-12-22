@@ -146,6 +146,16 @@ export async function effectiveBase(cwd, branch, parent, stored) {
   return mb;
 }
 
+/**
+ * A branch is in sync when it contains its parent's tip AND its own commits start at or below that
+ * tip. The second part matters after a parent is removed with "drop its commits": the branch still
+ * contains the parent's tip, but also commits that must be dropped.
+ */
+async function inSync(cwd, branchRef, parentTip, base) {
+  if (!(await isAncestor(cwd, parentTip, branchRef))) return false;
+  return !base || base === parentTip || (await isAncestor(cwd, base, parentTip));
+}
+
 export async function setParent(cwd, branch, parent, base) {
   if (parent === branch) throw new Error('A branch cannot be its own parent');
   const { parents } = await readStackConfig(cwd);
@@ -208,19 +218,37 @@ async function clearState(cwd) {
   await fs.rm(await statePath(cwd), { force: true });
 }
 
+// Syncs currently executing in this process (keyed by state file), so the UI can tell
+// "running right now" apart from "paused on conflicts".
+const running = new Set();
+
+async function whileRunning(cwd, fn) {
+  const k = (await statePath(cwd)).toLowerCase();
+  running.add(k);
+  try {
+    return await fn();
+  } finally {
+    running.delete(k);
+  }
+}
+
 /** Summary used by the overview/banner. */
 export async function stackOverview(cwd, head) {
   const state = await loadState(cwd);
+  const isRunning = running.has((await statePath(cwd)).toLowerCase());
   let current = null;
   if (head) {
     const parent = await configGet(cwd, key(head, PARENT));
     if (parent && (await localBranchExists(cwd, parent))) {
-      current = { parent, upToDate: await isAncestor(cwd, `refs/heads/${parent}`, `refs/heads/${head}`) };
+      const parentTip = await revParse(cwd, `refs/heads/${parent}`);
+      const base = await effectiveBase(cwd, `refs/heads/${head}`, `refs/heads/${parent}`, await configGet(cwd, key(head, BASE)));
+      current = { parent, upToDate: await inSync(cwd, `refs/heads/${head}`, parentTip, base) };
     } else if (parent) current = { parent, missing: true };
   }
   return {
     current,
     sync: state && {
+      running: isRunning,
       root: state.root,
       remaining: state.queue,
       done: state.done,
@@ -256,12 +284,12 @@ async function syncOne(cwd, state, branch, parents, bases, worktrees) {
     return { skipped: !parent ? 'not stacked' : `parent ${parent} is missing` };
   }
   const parentTip = await revParse(cwd, `refs/heads/${parent}`);
-  // Already contains the parent's tip: just remember where it is now based.
-  if (await isAncestor(cwd, parentTip, `refs/heads/${branch}`)) {
+  const base = await effectiveBase(cwd, `refs/heads/${branch}`, `refs/heads/${parent}`, bases[branch]);
+  // Already built on the parent's tip: just remember where it is now based.
+  if (await inSync(cwd, `refs/heads/${branch}`, parentTip, base)) {
     await configSet(cwd, branch, BASE, parentTip);
     return { upToDate: true };
   }
-  const base = await effectiveBase(cwd, `refs/heads/${branch}`, `refs/heads/${parent}`, bases[branch]);
   const elsewhere = worktrees[branch] && worktrees[branch].toLowerCase() !== path.resolve(cwd).toLowerCase();
   const where = elsewhere ? worktrees[branch] : cwd;
   state.current = { branch, parent, parentTip, where };
@@ -372,11 +400,12 @@ export const stackMethods = {
       }
       const base = await effectiveBase(cwd, `refs/heads/${b}`, `refs/heads/${p}`, bases[b]);
       const [upToDate, own, behindParent, merged] = await Promise.all([
-        isAncestor(cwd, info[p].sha, n.sha),
+        inSync(cwd, n.sha, info[p].sha, base),
         base ? count(cwd, `${base}..${n.sha}`) : 0,
         count(cwd, `${n.sha}..${info[p].sha}`),
         isAncestor(cwd, n.sha, info[p].sha),
       ]);
+      // behindParent counts the parent's new commits; 0 with upToDate=false means commits must be dropped.
       Object.assign(n, { upToDate, own, behindParent: upToDate ? 0 : behindParent, merged: merged && n.sha !== info[p].sha && own > 0 });
     }));
 
@@ -389,11 +418,12 @@ export const stackMethods = {
       return trunk(a) - trunk(b) || a.localeCompare(b);
     });
     const state = await loadState(cwd);
+    const isRunning = running.has((await statePath(cwd)).toLowerCase());
     return {
       stacks: roots.map((r) => build(r)),
       untracked: Object.keys(info).filter((b) => !inStack.has(b)).sort(),
       head,
-      sync: state ? { root: state.root, remaining: state.queue, done: state.done, branch: state.current?.branch || null } : null,
+      sync: state ? { running: isRunning, root: state.root, remaining: state.queue, done: state.done, branch: state.current?.branch || null } : null,
     };
   },
 
@@ -461,8 +491,9 @@ export const stackMethods = {
         const r = wt
           ? await git(wt, ['merge', '--ff-only', up], { allowFail: true })
           : await git(cwd, ['fetch', '.', `refs/remotes/${up}:refs/heads/${root}`], { allowFail: true });
-        if (r.code !== 0) throw new Error(`Could not fast-forward ${root} to ${up}:\n${(r.stdout + r.stderr).trim()}`);
-        log.push(`${root}: updated from ${up}`);
+        // A local trunk with its own unpushed commits can't be fast-forwarded; sync onto it as it is.
+        if (r.code !== 0) log.push(`⚠ ${root} has diverged from ${up} and was not updated (pull it yourself to merge them); synced onto your local ${root}.`);
+        else log.push(`${root}: updated from ${up}`);
       }
     }
     if (!queue.length) return { done: [], output: [...log, 'Nothing is stacked on this branch.'].join('\n') };
@@ -485,7 +516,7 @@ export const stackMethods = {
       state.stashed = true;
     }
     await saveState(cwd, state);
-    const res = await runQueue(cwd, state);
+    const res = await whileRunning(cwd, () => runQueue(cwd, state));
     if (!res.stopped) res.output = [...log, res.output].filter(Boolean).join('\n');
     return res;
   },
@@ -496,7 +527,7 @@ export const stackMethods = {
     if (!state) throw new Error('No stack sync in progress');
     const where = state.current?.where || cwd;
     if (await opInProgress(where)) throw new Error(`Finish the ${await opInProgress(where)} in ${where} first (resolve conflicts, then Continue).`);
-    return runQueue(cwd, state);
+    return whileRunning(cwd, () => runQueue(cwd, state));
   },
 
   /** Abandon a paused sync: abort the stopped rebase/merge, go back to the original branch, restore stashed work. */

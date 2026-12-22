@@ -348,9 +348,10 @@ async function removeUntrackedFromStash(cwd, stashSha) {
   for (const f of files) if (untracked.has(f)) await fs.rm(path.join(cwd, f), { force: true });
 }
 
-async function moveRef(cwd, ref, sha, oldSha) {
+async function moveRef(cwd, ref, sha) {
+  // Staleness was checked up front (or the user chose to force), so no old-value guard here.
   if (sha) await git(cwd, ['update-ref', '-m', 'gitstuff: undo', ref, sha]);
-  else await git(cwd, ['update-ref', '-d', ref, ...(oldSha ? [oldSha] : [])]);
+  else await git(cwd, ['update-ref', '-d', ref]);
 }
 
 async function performUndo(cwd, entry) {
@@ -467,11 +468,11 @@ export const undoMethods = {
 
   /** Undo the most recent entry (or `id`, which must be the most recent). */
   async undo(cwd, p) {
+    if (await opInProgress(cwd)) throw new Error('A merge/rebase is in progress. Abort or finish it first.');
     const j = await loadJournal(cwd);
     const entry = j.entries[j.entries.length - 1];
     if (!entry) throw new Error('Nothing to undo');
     if (p.id && p.id !== entry.id) throw new Error('Only the most recent operation can be undone');
-    if (await opInProgress(cwd)) throw new Error('A merge/rebase is in progress. Abort or finish it first.');
     if (!p.force) {
       const reason = await staleReason(cwd, entry);
       if (reason) {

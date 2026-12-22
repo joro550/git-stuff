@@ -8,6 +8,7 @@
   import { quickPull, quickPush, pushWithOptions } from '../lib/actions.js';
   import { branchSwitcher } from '../lib/commands.js';
   import { syncStack } from '../lib/stacks.js';
+  import { undoLast } from '../lib/undo.js';
   import { THEMES, currentTheme, applyTheme } from '../lib/theme.js';
   import Badge from './Badge.svelte';
 
@@ -31,6 +32,7 @@
       { header: ov.top },
       { label: 'Reveal in file explorer', onClick: () => act('reveal', { path: '.' }, { refresh: false }) },
       { label: 'Copy path', onClick: () => copyText(ov.top) },
+      { label: '⌂ All repositories (home)', onClick: () => navigate('home') },
       others.length ? '-' : null,
       others.length ? { header: 'Worktrees' } : null,
       ...others.map((w) => ({ label: `⧉ ${w.branch || 'detached'}`, hint: shortPath(w.path, 40), onClick: () => openRepo(w.path) })),
@@ -116,6 +118,8 @@
     <button class="btn btn-sm join-item px-2" onclick={pushMenu}>▾</button>
   </div>
   <button class="btn btn-sm" title="Stash changes" onclick={() => navigate('stashes', { new: '1' })}>⊟ Stash</button>
+  <button class="btn btn-ghost btn-sm btn-square" disabled={!ov.undo?.count}
+    title={ov.undo?.count ? `Undo: ${ov.undo.label} (Ctrl+Z)` : 'Nothing to undo'} onclick={() => undoLast()}>↶</button>
   <button class="btn btn-ghost btn-sm btn-square" title="Refresh (R)" onclick={() => refreshAll()}>⟳</button>
   <button class="btn btn-ghost btn-sm btn-square" title="Theme" onclick={themeMenu}>◐</button>
 </header>

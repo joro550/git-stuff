@@ -6,7 +6,7 @@
   import { contextMenu, copyText } from '../lib/ui.svelte.js';
   import { relTime, fmtDate } from '../lib/format.js';
   import { checkout, createBranch } from '../lib/actions.js';
-  import { syncStack, setStackParent, removeFromStack, pushBranches, flatten } from '../lib/stacks.js';
+  import { syncStack, setStackParent, removeFromStack, pushBranches, flatten, submitStack, landBranch } from '../lib/stacks.js';
   import Badge from '../components/Badge.svelte';
   import Spinner from '../components/Spinner.svelte';
   import Empty from '../components/Empty.svelte';
@@ -15,6 +15,8 @@
   let data = $state.raw(null);
   let error = $state(null);
   let showUntracked = $state(false);
+  let forge = $state.raw(null);
+  let prs = $state.raw({});
 
   async function load() {
     try {
@@ -22,6 +24,32 @@
       error = null;
     } catch (err) {
       error = err.message;
+    }
+    loadPRs();
+  }
+
+  // Pull request status comes from the network, so it loads separately and never blocks the tree.
+  let prReq = 0;
+  async function loadPRs() {
+    const my = ++prReq;
+    try {
+      const r = await api('stackPRs');
+      if (my !== prReq) return;
+      forge = r.forge;
+      prs = r.prs;
+    } catch (err) {
+      if (my === prReq) forge = { error: err.message };
+    }
+  }
+
+  const PR_STATE = { open: 'branch', draft: 'neutral', merged: 'remote', closed: 'danger' };
+  const CHECKS = { success: ['✓', 'text-success', 'Checks passed'], failure: ['✗', 'text-error', 'Checks failing'], pending: ['●', 'text-warning', 'Checks running'] };
+  const mergedIn = (n) => (n.children || []).flatMap((c) => [...(prs[c.name]?.state === 'merged' ? [c] : []), ...mergedIn(c)]);
+
+  async function landAll(root) {
+    for (const n of mergedIn(root)) {
+      const r = await landBranch(n, forge, prs[n.name]);
+      if (!r || r.stopped) return;
     }
   }
   onMount(load);
@@ -58,9 +86,24 @@
   {:else if n.upToDate}
     <span class="text-xs text-success" title="Contains the latest {n.parent}">✓ up to date</span>
   {:else}
-    <span class="text-xs text-warning font-semibold" title="{n.parent} has commits this branch doesn't have">⚠ {n.behindParent} new in {n.parent}</span>
+    {#if n.behindParent}
+      <span class="text-xs text-warning font-semibold" title="{n.parent} has commits this branch doesn't have">⚠ {n.behindParent} new in {n.parent}</span>
+    {:else}
+      <span class="text-xs text-warning font-semibold" title="Still contains commits of a branch that was removed from the stack">⚠ needs sync (drop old commits)</span>
+    {/if}
   {/if}
   {#if n.gone}<Badge kind="danger" title="The remote branch was deleted (often: merged)">remote gone</Badge>{/if}
+{/snippet}
+
+{#snippet prBadge(n)}
+  {@const pr = prs[n.name]}
+  {#if pr}
+    <a href={pr.url} target="_blank" rel="noopener" title="{pr.title} ({pr.state}) → {pr.base}" class="flex items-center gap-1 whitespace-nowrap">
+      <Badge kind={PR_STATE[pr.state]}>{pr.ref} {pr.state}</Badge>
+      {#if pr.checks}<span class="text-xs {CHECKS[pr.checks][1]}" title={CHECKS[pr.checks][2]}>{CHECKS[pr.checks][0]}</span>{/if}
+      {#if pr.review === 'approved'}<span class="text-xs text-success" title="Approved">👍</span>{:else if pr.review === 'changes_requested'}<span class="text-xs text-error" title="Changes requested">✎</span>{/if}
+    </a>
+  {/if}
 {/snippet}
 
 {#snippet node(n, depth, isRoot)}
@@ -79,6 +122,7 @@
       {@render status(n)}
     {/if}
     {#if n.worktree && !n.current}<Badge kind="remote" title={n.worktree}>⧉ worktree</Badge>{/if}
+    {#if !isRoot}{@render prBadge(n)}{/if}
     <span class="flex-1 min-w-0 truncate text-xs opacity-60" title={n.subject}><code class="sha">{n.short}</code> {n.subject}</span>
     {#if n.upstream}
       <span class="text-xs whitespace-nowrap" title="Upstream {n.upstream}">
@@ -93,6 +137,8 @@
     <div class="flex gap-1">
       {#if n.parentMissing}
         <button class="btn btn-xs btn-warning btn-soft" onclick={() => setStackParent(n.name)}>Fix parent…</button>
+      {:else if !isRoot && prs[n.name]?.state === 'merged'}
+        <button class="btn btn-xs btn-primary" title="Its PR was merged: clean up and move the branches above onto {n.parent}" onclick={() => landBranch(n, forge, prs[n.name])}>Land…</button>
       {:else if n.merged || n.gone}
         <button class="btn btn-xs btn-soft" onclick={() => removeFromStack(n)}>Remove…</button>
       {:else if n.upToDate === false}
@@ -119,7 +165,9 @@
     {:else if !data}
       <Spinner />
     {:else}
-      {#if data.sync}
+      {#if data.sync?.running}
+        <div role="status" class="alert alert-info alert-soft"><span class="loading loading-spinner loading-xs"></span> Syncing stack…</div>
+      {:else if data.sync}
         <div role="alert" class="alert alert-warning alert-soft">
           <span class="flex-1">A stack sync is paused{data.sync.branch ? ` at ${data.sync.branch}` : ''}: {data.sync.remaining.length} branch(es) left.</span>
           <button class="btn btn-sm btn-primary" onclick={() => act('stackSyncResume', {}, { success: 'Stack synced', label: 'Syncing stack' })}>Resume</button>
@@ -136,6 +184,14 @@
             <Badge>{all.length} branch{all.length === 1 ? '' : 'es'}</Badge>
             {#if stale}<Badge kind="tag">{stale} need{stale === 1 ? 's' : ''} sync</Badge>{:else}<span class="text-xs text-success">✓ all up to date</span>{/if}
             <div class="flex-1"></div>
+            {#if mergedIn(root).length}
+              <button class="btn btn-sm btn-primary" onclick={() => landAll(root)}>Land merged ({mergedIn(root).length})</button>
+            {/if}
+            {#if forge && !forge.error && forge.hasToken}
+              <button class="btn btn-sm" title="Push and open/update a {forge.type === 'gitlab' ? 'merge request' : 'pull request'} per branch" onclick={() => submitStack(root, forge, prs)}>⇡ Submit {forge.type === 'gitlab' ? 'MRs' : 'PRs'}</button>
+            {:else if forge}
+              <button class="btn btn-sm btn-ghost" title={forge.error || `Add an access token for ${forge.host}`} onclick={() => navigate('settings')}>Connect {forge.type === 'gitlab' ? 'GitLab' : forge.type === 'github' ? 'GitHub' : 'code hosting'}…</button>
+            {/if}
             <button class="btn btn-sm" onclick={() => pushBranches(all)}>↑ Push stack</button>
             <button class="btn btn-sm {stale ? 'btn-primary' : ''}" onclick={() => syncStack(root.name, { includeSelf: !!root.parent })}>⟳ Sync stack</button>
           </div>

@@ -114,6 +114,54 @@ export async function pushBranches(names) {
   emit('changed');
 }
 
+const PR = (forge) => (forge?.type === 'gitlab' ? 'merge request' : 'pull request');
+
+/** Push the stack and open/update one PR per branch, each targeting its parent. */
+export async function submitStack(root, forge, prs = {}) {
+  const branches = flatten(root, { includeRoot: !!root.parent });
+  if (!branches.length) return toast('Nothing is stacked here yet', 'info');
+  const lines = branches.map((b) => {
+    const pr = prs[b];
+    const open = pr && (pr.state === 'open' || pr.state === 'draft');
+    return `${b}: ${open ? `update ${pr.ref}` : `open a new ${PR(forge)}`}`;
+  });
+  const v = await modal({
+    title: `Submit stack to ${forge.host}`,
+    intro: `Pushes each branch (force-with-lease) and opens or updates one ${PR(forge)} per branch, targeting the branch below it. Every description gets a list of the whole stack.`,
+    list: lines,
+    fields: [{ name: 'draft', label: `Open new ${PR(forge)}s as drafts`, type: 'checkbox', value: prefs('prDraft', false) }],
+    actions: [
+      { label: 'Cancel', value: null },
+      { label: 'Submit', primary: true, submit: true },
+    ],
+  });
+  if (!v) return;
+  setPref('prDraft', v.draft);
+  return act('stackSubmit', { branch: root.name, draft: v.draft }, { success: 'Stack submitted', label: 'Pushing and updating pull requests', showOutput: false });
+}
+
+/** After a branch's PR was merged: retarget the PRs above it, drop it from the stack and sync the rest. */
+export async function landBranch(n, forge, pr) {
+  const above = flatten(n);
+  const v = await modal({
+    title: `Land ${n.name}?`,
+    message: `${pr ? `${pr.ref} was merged. ` : ''}gitstuff will:`,
+    list: [
+      ...(forge?.hasToken && above.length ? [`point the ${PR(forge)}s above it at ${n.parent}`] : []),
+      `delete the local branch ${n.name}`,
+      `pull the latest ${n.parent} from its remote`,
+      ...(above.length ? [`sync ${above.join(', ')} onto ${n.parent} (dropping ${n.name}'s commits, which are now in ${n.parent})`] : []),
+    ],
+    fields: above.length ? [{ name: 'push', label: 'Push the updated branches afterwards (force-with-lease)', type: 'checkbox', value: !!forge?.hasToken }] : [],
+    actions: [
+      { label: 'Cancel', value: null },
+      { label: 'Land', primary: true, submit: true },
+    ],
+  });
+  if (!v) return;
+  return act('stackLand', { branch: n.name, push: !!v.push, strategy: prefs('stackStrategy', 'rebase') }, { success: `Landed ${n.name}`, label: `Landing ${n.name}` });
+}
+
 /** Flatten a stack tree (as returned by the `stacks` RPC) into branch names, parents first. */
 export function flatten(node, { includeRoot = false } = {}) {
   const out = includeRoot ? [node.name] : [];

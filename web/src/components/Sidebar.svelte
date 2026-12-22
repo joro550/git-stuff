@@ -20,8 +20,9 @@
 </script>
 
 <aside class="w-52 flex-none flex flex-col overflow-y-auto bg-base-200 border-r border-base-300 max-lg:w-14">
-  <button class="px-4 pt-4 pb-2 text-base font-bold text-left max-lg:hidden" onclick={() => navigate('changes')}>
+  <button class="px-4 pt-4 pb-2 text-base font-bold text-left max-lg:hidden flex items-center gap-1" title="All repositories" onclick={() => navigate('home')}>
     <span class="text-primary">◆</span> gitstuff
+    <span class="ml-auto badge badge-xs {app.live ? 'badge-success badge-soft' : 'badge-ghost'}" title={app.live ? 'Live: updates as soon as files or branches change' : 'Not watching for changes (refreshes on focus)'}>{app.live ? 'live' : 'idle'}</span>
   </button>
   <ul class="menu menu-sm w-full flex-nowrap">
     {#each NAV as g (g.group)}

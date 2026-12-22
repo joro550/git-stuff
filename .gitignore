@@ -1,1 +1,3 @@
 node_modules/
+# docker compose settings (REPOS, UID, GID, tokens)
+.env

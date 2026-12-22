@@ -1,0 +1,30 @@
+# docker compose up -d    then open http://localhost:4567
+#
+# Set these in your shell or in a .env file next to this file:
+#   REPOS=/path/to/your/code      folder with your repositories (default: ./repos)
+#   UID=1000 GID=1000             your user/group id (Linux: `id -u`, `id -g`) so files you commit are yours
+services:
+  gitstuff:
+    image: ${GITSTUFF_IMAGE:-gitstuff:local}
+    build: .
+    user: "${UID:-1000}:${GID:-1000}"
+    ports:
+      # Only reachable from this computer. To expose it on your network, remove "127.0.0.1:"
+      # and set GITSTUFF_AUTH below.
+      - "127.0.0.1:4567:4567"
+    environment:
+      TZ: "${TZ:-UTC}"
+      # GITSTUFF_AUTH: "me:a-long-password"     # require a login
+      # GITSTUFF_ALLOWED_HOSTS: "nas.local"     # host names you open it with, besides localhost
+      # GITHUB_TOKEN: "${GITHUB_TOKEN}"         # or add a token in Settings -> Code hosting
+    volumes:
+      - "${REPOS:-./repos}:/repos"
+      - gitstuff-data:/data
+      # Your git identity and SSH keys for push/pull. Uncomment only if these exist on the host:
+      # Docker creates missing paths as empty folders, which breaks git.
+      # - "~/.gitconfig:/data/.gitconfig:ro"
+      # - "~/.ssh:/data/.ssh:ro"
+    restart: unless-stopped
+
+volumes:
+  gitstuff-data:

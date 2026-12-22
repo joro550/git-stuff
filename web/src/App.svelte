@@ -8,6 +8,7 @@
   import { initTheme } from './lib/theme.js';
   import { NAV_FLAT } from './lib/nav.js';
   import { openPalette, branchSwitcher } from './lib/commands.js';
+  import { undoLast } from './lib/undo.js';
 
   import Sidebar from './components/Sidebar.svelte';
   import Topbar from './components/Topbar.svelte';
@@ -36,21 +37,23 @@
   import Console from './views/Console.svelte';
   import Activity from './views/Activity.svelte';
   import Settings from './views/Settings.svelte';
+  import Bisect from './views/Bisect.svelte';
 
   const VIEWS = {
     changes: Changes, history: History, branches: Branches, stacks: Stacks, worktrees: Worktrees, stashes: Stashes, tags: Tags,
     remotes: Remotes, files: Files, filehistory: FileHistory, search: Search, compare: Compare, reflog: Reflog,
-    insights: Insights, console: Console, activity: Activity, settings: Settings,
+    insights: Insights, console: Console, activity: Activity, settings: Settings, bisect: Bisect,
   };
 
   let booted = $state(false);
-  const view = $derived(app.repo ? (VIEWS[route.view] ? route.view : 'changes') : 'welcome');
-  const View = $derived(view === 'welcome' ? Welcome : VIEWS[view]);
+  // "home" (the multi-repo dashboard) is available with or without an open repository.
+  const view = $derived(route.view === 'home' || !app.repo ? 'home' : VIEWS[route.view] ? route.view : 'changes');
+  const View = $derived(view === 'home' ? Welcome : VIEWS[view]);
   // Remount the view when the route, its params or the repository changes.
   const viewKey = $derived(`${view}|${route.n}|${JSON.stringify(route.params)}|${app.repo}`);
 
   $effect(() => {
-    if (view !== 'welcome') localStorage.setItem('lastView', view);
+    if (view !== 'home') localStorage.setItem('lastView', view);
   });
   $effect(() => {
     document.body.classList.toggle('busy', app.busy > 0);
@@ -70,6 +73,9 @@
     } else if ((e.ctrlKey || e.metaKey) && k === 'b' && app.repo) {
       e.preventDefault();
       branchSwitcher();
+    } else if ((e.ctrlKey || e.metaKey) && k === 'z' && !e.shiftKey && !typing && app.repo && !ui.dialogs.length) {
+      e.preventDefault();
+      undoLast();
     } else if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey && app.repo && !ui.dialogs.length) {
       if (e.key === 'r') refreshAll();
       else if (/^[1-9]$/.test(e.key)) navigate(NAV_FLAT[+e.key - 1][0]);
@@ -79,7 +85,8 @@
   onMount(() => {
     initTheme();
     const timer = setInterval(() => {
-      if (document.visibilityState === 'visible' && app.repo && !app.busy) refreshOverview();
+      // Live updates make polling unnecessary; poll only while the change feed is down.
+      if (document.visibilityState === 'visible' && app.repo && !app.busy && !app.live) refreshOverview();
     }, 15000);
     (async () => {
       let info = {};
@@ -93,8 +100,9 @@
       const candidate = r.repo || localStorage.getItem('lastRepo') || info.initialRepo;
       if (candidate) {
         if (r.repo) history.replaceState(null, '', location.pathname + location.search);
-        const target = r.view && r.view !== 'welcome' ? r.view : undefined;
+        const target = r.view && r.view !== 'welcome' && r.view !== 'home' ? r.view : undefined;
         await openRepo(candidate, { view: target, params: r.params });
+        if (r.view === 'home') navigate('home');
       }
       booted = true;
     })();

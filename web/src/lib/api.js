@@ -7,7 +7,12 @@ const meta = document.querySelector('meta[name="gitstuff-token"]')?.content || '
 const TOKEN = meta && !meta.startsWith('__') ? meta : import.meta.env.VITE_GITSTUFF_TOKEN || '';
 
 /** Low-level RPC: resolves with data or throws an Error with the git message. */
-export async function api(method, params = {}, { repo = app.repo } = {}) {
+export async function api(method, params = {}, opts = {}) {
+  return (await apiMeta(method, params, opts)).data;
+}
+
+/** Like api() but also returns the undo entry the server recorded for this call, if any. */
+export async function apiMeta(method, params = {}, { repo = app.repo } = {}) {
   const res = await fetch(`/api/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'X-GitStuff-Token': TOKEN },
@@ -22,9 +27,16 @@ export async function api(method, params = {}, { repo = app.repo } = {}) {
   if (!payload.ok) {
     const err = new Error(payload.error || 'Unknown error');
     err.args = payload.args;
+    err.stale = payload.stale;
     throw err;
   }
-  return payload.data;
+  return { data: payload.data, undo: payload.undo || null };
+}
+
+// Set by lib/undo.js (avoids a circular import): undoes the given journal entry.
+let undoHandler = null;
+export function setUndoHandler(fn) {
+  undoHandler = fn;
 }
 
 /**
@@ -35,7 +47,8 @@ export async function act(method, params = {}, { success, showOutput = false, re
   app.busy++;
   const t = label ? toast(label + '…', 'info', { ttl: 0 }) : null;
   try {
-    const data = await api(method, params);
+    const { data, undo } = await apiMeta(method, params);
+    const action = undo && undoHandler ? { label: 'Undo', run: () => undoHandler(undo.id) } : undefined;
     if (data && data.conflicts) {
       toast('Stopped with conflicts. Resolve them in Changes, then continue.', 'warn', { details: data.output, ttl: 12000 });
     } else if (data && data.stopped) {
@@ -43,7 +56,7 @@ export async function act(method, params = {}, { success, showOutput = false, re
     } else if (showOutput && data?.output) {
       outputDialog(success || 'Output', data.output);
     } else if (success) {
-      toast(success, 'success', data?.output ? { details: data.output } : {});
+      toast(success, 'success', { ...(data?.output ? { details: data.output } : {}), action, ttl: action ? 6000 : undefined });
     }
     return data ?? true;
   } catch (err) {
@@ -55,6 +68,10 @@ export async function act(method, params = {}, { success, showOutput = false, re
     app.busy--;
     if (refresh) emit('changed');
   }
+}
+
+export function eventsUrl(repo) {
+  return `/api/events?token=${encodeURIComponent(TOKEN)}&repo=${encodeURIComponent(repo)}`;
 }
 
 export function blobUrl(rev, path) {

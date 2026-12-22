@@ -1,0 +1,10 @@
+node_modules
+public
+test
+.git
+.github
+*.md
+!README.md
+Dockerfile
+.dockerignore
+npm-debug.log
