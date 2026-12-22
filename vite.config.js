@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { defineConfig } from 'vite';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import tailwindcss from '@tailwindcss/vite';
@@ -7,6 +9,18 @@ export default defineConfig({
   root: 'web',
   publicDir: false,
   plugins: [
+    // Always write public/index.html with LF line endings, so a build on Windows (CRLF checkout)
+    // is byte-identical to the one CI makes on Linux.
+    {
+      name: 'gitstuff-lf-index-html',
+      // Done on the written file once the build is finished.
+      apply: 'build',
+      closeBundle() {
+        const file = path.resolve(import.meta.dirname, 'public', 'index.html');
+        // \r+ because removing the entry <script> tag from a CRLF file leaves "\r\r\n" behind.
+        if (fs.existsSync(file)) fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/\r+\n/g, '\n'));
+      },
+    },
     tailwindcss(),
     svelte({
       onwarn(warning, handler) {
