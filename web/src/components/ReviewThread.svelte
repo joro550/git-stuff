@@ -3,14 +3,15 @@
   import { act } from '../lib/api.js';
   import { linkify, relTime, fmtDate } from '../lib/format.js';
 
-  let { thread, branch, onchange, showLocation = false } = $props();
+  /** target: which pull request, e.g. { number: 12 } */
+  let { thread, target, onchange, showLocation = false } = $props();
   let open = $state(!thread.resolved);
   let reply = $state('');
   let busy = $state(false);
 
   async function run(method, params, success) {
     busy = true;
-    const ok = await act(method, { branch, threadId: thread.id, ...params }, { success, refresh: false });
+    const ok = await act(method, { ...target, threadId: thread.id, ...params }, { success, refresh: false });
     busy = false;
     if (ok) {
       reply = '';
@@ -44,7 +45,7 @@
     <div class="px-3 pb-2 flex flex-col gap-2">
       {#each thread.comments as c (c.id)}
         <div class="border-l-2 border-base-300 pl-2">
-          <div class="text-xs opacity-70"><b>{c.author || 'unknown'}</b> · <span title={fmtDate(c.date)}>{relTime(c.date)}</span></div>
+          <div class="text-xs opacity-70"><b>{c.author || 'unknown'}</b>{#if c.date} · <span title={fmtDate(c.date)}>{relTime(c.date)}</span>{/if}</div>
           <div class="whitespace-pre-wrap break-words">{@html linkify(c.body || '')}</div>
         </div>
       {/each}

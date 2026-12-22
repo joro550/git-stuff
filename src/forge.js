@@ -219,6 +219,8 @@ const providers = {
           head: p.head.ref,
           base: p.base.ref,
           sha: p.head.sha,
+          author: p.user?.login || null,
+          updated: p.updated_at || null,
         }));
     },
     async details(f, pr) {
@@ -252,6 +254,8 @@ const providers = {
         head: m.source_branch,
         base: m.target_branch,
         sha: m.sha,
+        author: m.author?.username || m.author?.name || null,
+        updated: m.updated_at || null,
       }));
     },
     async details(f, pr) {
@@ -309,6 +313,8 @@ const providers = {
         head: strip(p.sourceRefName),
         base: strip(p.targetRefName),
         sha: p.lastMergeSourceCommit?.commitId || null,
+        author: p.createdBy?.displayName || p.createdBy?.uniqueName || null,
+        updated: p.creationDate || null,
         projectId: p.repository?.project?.id || null,
         votes: (p.reviewers || []).map((x) => x.vote),
       }));
@@ -482,20 +488,95 @@ function humanize(branch) {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-/** The PR opened from `branch` (open/draft preferred). Throws with a readable message otherwise. */
-async function prFor(cwd, branch) {
-  safeRef(branch, 'branch');
+async function connectedForge(cwd) {
   const f = await detectForge(cwd);
   if (f.error) throw new Error(f.error);
   if (!f.token) throw new Error(`No access token for ${f.host}. Add one under Settings → Code hosting.`);
+  return f;
+}
+
+/**
+ * The PR given by number, or the one opened from local `branch` (open/draft preferred).
+ * p: { number } | { branch }. Throws with a readable message otherwise.
+ */
+async function prFor(cwd, p) {
+  const f = await connectedForge(cwd);
+  const prs = await providers[f.type].list(f);
+  const word = f.type === 'gitlab' ? 'merge request' : 'pull request';
+  if (p.number != null && p.number !== '') {
+    const pr = prs.find((x) => String(x.number) === String(p.number));
+    if (!pr) throw new Error(`${word[0].toUpperCase()}${word.slice(1)} ${p.number} was not found`);
+    return { f, pr };
+  }
+  const branch = safeRef(p.branch, 'branch');
   const head = await remoteName(cwd, branch);
-  const pr = byBranch(await providers[f.type].list(f), [head])[head];
-  if (!pr) throw new Error(`No ${f.type === 'gitlab' ? 'merge request' : 'pull request'} found for ${branch}`);
+  const pr = byBranch(prs, [head])[head];
+  if (!pr) throw new Error(`No ${word} found for ${branch}`);
   return { f, pr };
 }
 
-async function threadFor(cwd, branch, threadId) {
-  const { f, pr } = await prFor(cwd, branch);
+/** Local branches that track `remote`/`head` (or are simply called `head`). */
+async function localBranchesFor(cwd, remote) {
+  const out = await gitOut(cwd, ['for-each-ref', '--format=%(refname:short)%1f%(upstream)', 'refs/heads']);
+  const map = {}; // remote branch name -> local branch
+  for (const line of out.split('\n').filter(Boolean)) {
+    const [local, upstream] = line.split('\x1f');
+    const prefix = `refs/remotes/${remote}/`;
+    if (upstream?.startsWith(prefix)) map[upstream.slice(prefix.length)] ??= local;
+  }
+  for (const line of out.split('\n').filter(Boolean)) {
+    const local = line.split('\x1f')[0];
+    map[local] ??= local;
+  }
+  return map;
+}
+
+const refSha = async (cwd, ref) => (await git(cwd, ['rev-parse', '--verify', '-q', `${ref}^{commit}`], { allowFail: true })).stdout.trim() || null;
+
+/** Make sure refs/remotes/<remote>/<name> exists and is at `sha` (when known); fetch it if not. */
+async function ensureRemoteBranch(cwd, remote, name, sha) {
+  const ref = `refs/remotes/${remote}/${name}`;
+  let cur = await refSha(cwd, ref);
+  if (!cur || (sha && cur !== sha)) {
+    await git(cwd, ['fetch', '--quiet', '--no-tags', remote, `+refs/heads/${name}:${ref}`], { allowFail: true, timeout: 120000, env: { GIT_TERMINAL_PROMPT: '0' } });
+    cur = await refSha(cwd, ref);
+  }
+  return cur ? `${remote}/${name}` : null;
+}
+
+/** Branches on `remote` (names without the remote prefix), and its default branch if known. */
+async function remoteBranches(cwd, remote) {
+  const out = await gitOut(cwd, ['for-each-ref', '--format=%(refname)%1f%(symref)', `refs/remotes/${remote}`]);
+  const prefix = `refs/remotes/${remote}/`;
+  let def = null;
+  const names = [];
+  for (const line of out.split('\n').filter(Boolean)) {
+    const [ref, symref] = line.split('\x1f');
+    const name = ref.slice(prefix.length);
+    if (name === 'HEAD') def = symref ? symref.slice(prefix.length) : null;
+    else names.push(name);
+  }
+  def ||= ['main', 'master', 'develop', 'trunk'].find((n) => names.includes(n)) || null;
+  return { names, def };
+}
+
+/** Title and description suggested from the commits that the PR would contain. */
+function describeCommits(branch, commits) {
+  if (commits.length === 1) return { title: commits[0].subject, body: commits[0].body };
+  return { title: humanize(branch), body: commits.map((c) => `- ${c.subject}`).join('\n') };
+}
+
+async function commitsBetween(cwd, base, head) {
+  const r = await git(cwd, ['log', '--reverse', '--max-count=200', '--format=%h%x1f%s%x1f%b%x1e', `${base}..${head}`, '--'], { allowFail: true });
+  if (r.code !== 0) return null;
+  return r.stdout.split('\x1e').map((x) => x.trim()).filter(Boolean).map((x) => {
+    const [short, subject, body] = x.split('\x1f');
+    return { short, subject, body: (body || '').trim() };
+  });
+}
+
+async function threadFor(cwd, p, threadId) {
+  const { f, pr } = await prFor(cwd, p);
   const thread = (await providers[f.type].threads(f, pr)).find((t) => String(t.id) === String(threadId));
   if (!thread) throw new Error('That conversation no longer exists');
   return { f, pr, thread };
@@ -548,47 +629,148 @@ export const forgeMethods = {
     return { forge: publicInfo(f), prs: result };
   },
 
-  /** Review threads of the PR for `branch`, plus what to diff locally. p: { branch } */
+  /**
+   * Open pull requests of the repository (for the Review screen), newest activity first.
+   * Returns { forge, prs } and never throws for configuration problems.
+   */
+  async prList(cwd) {
+    const f = await detectForge(cwd);
+    if (f.error || !f.token) return { forge: publicInfo(f), prs: [] };
+    const api = providers[f.type];
+    let all;
+    try {
+      all = await api.list(f);
+    } catch (err) {
+      return { forge: { ...publicInfo(f), error: err.message }, prs: [] };
+    }
+    const locals = await localBranchesFor(cwd, f.remote);
+    const open = all.filter((p) => p.state === 'open' || p.state === 'draft');
+    // Unresolved-comment counts cost one request per PR: only for a reasonable number of them.
+    const counts = open.length <= 30 && api.threads
+      ? await Promise.all(open.map((p) => api.threads(f, p).then((ts) => ts.filter((t) => t.resolvable && !t.resolved).length, () => null)))
+      : open.map(() => null);
+    const prs = open.map((p, i) => {
+      const { body, votes, projectId, ...rest } = p;
+      return { ...rest, local: locals[p.head] || null, unresolved: counts[i] };
+    });
+    return { forge: publicInfo(f), prs };
+  },
+
+  /**
+   * Review threads of a PR, plus what to diff locally. p: { number } or { branch }
+   * The PR's branch is compared with its target: your local branch when you have one checked out
+   * locally (so the comments line up with your code), otherwise the remote branch (fetched if needed).
+   */
   async prThreads(cwd, p) {
-    const { f, pr } = await prFor(cwd, p.branch);
-    const threads = await providers[f.type].threads(f, pr);
-    const localSha = (await git(cwd, ['rev-parse', '--verify', '-q', `refs/heads/${p.branch}`], { allowFail: true })).stdout.trim() || null;
-    const remoteBase = `${f.remote}/${pr.base}`;
-    const hasRemoteBase = (await git(cwd, ['rev-parse', '--verify', '-q', `refs/remotes/${remoteBase}`], { allowFail: true })).code === 0;
+    const { f, pr } = await prFor(cwd, p);
+    const [threads, locals] = await Promise.all([providers[f.type].threads(f, pr), localBranchesFor(cwd, f.remote)]);
+    const local = p.branch && p.number == null ? safeRef(p.branch, 'branch') : locals[pr.head] || null;
+    const localSha = local ? await refSha(cwd, `refs/heads/${local}`) : null;
+    const remoteHead = await ensureRemoteBranch(cwd, f.remote, pr.head, local ? null : pr.sha);
+    const diffHead = localSha ? local : remoteHead;
+    if (!diffHead) throw new Error(`Could not get the branch ${pr.head} from ${f.remote}. Fetch it and try again.`);
+    const diffBase = (await ensureRemoteBranch(cwd, f.remote, pr.base, null)) || pr.base;
+    const headSha = await refSha(cwd, diffHead);
     const { body, votes, projectId, ...prInfo } = pr;
     return {
       forge: publicInfo(f),
       pr: { ...prInfo, body },
       threads,
+      local: localSha ? local : null,
       localSha,
-      diffBase: hasRemoteBase ? remoteBase : pr.base,
-      diffHead: p.branch,
-      headMatches: !pr.sha || !localSha || pr.sha === localSha,
+      diffBase,
+      diffHead,
+      headMatches: !pr.sha || !headSha || pr.sha === headSha,
     };
   },
 
-  /** p: { branch, threadId, body } */
+  /**
+   * What a new pull request for local `branch` would look like: suggested target, title and
+   * description (from its commits), whether it is pushed, and any PR that already exists for it.
+   * p: { branch, base? }
+   */
+  async prDraft(cwd, p) {
+    const branch = safeRef(p.branch, 'branch');
+    const f = await connectedForge(cwd);
+    if (!(await refSha(cwd, `refs/heads/${branch}`))) throw new Error(`There is no local branch ${branch}`);
+    const head = await remoteName(cwd, branch);
+    const [{ names, def }, { parents }, prs] = await Promise.all([remoteBranches(cwd, f.remote), readStackConfig(cwd), providers[f.type].list(f)]);
+    // Stacked branches target their parent; everything else the remote's default branch.
+    const parentHead = parents[branch] ? await remoteName(cwd, parents[branch]) : null;
+    const base = p.base ? safeRef(p.base, 'target branch') : parentHead && names.includes(parentHead) ? parentHead : def;
+    const existing = prs.find((x) => x.head === head && (x.state === 'open' || x.state === 'draft')) || null;
+    const commits = base ? await commitsBetween(cwd, names.includes(base) ? `refs/remotes/${f.remote}/${base}` : base, `refs/heads/${branch}`) : null;
+    const remoteSha = await refSha(cwd, `refs/remotes/${f.remote}/${head}`);
+    const localSha = await refSha(cwd, `refs/heads/${branch}`);
+    return {
+      forge: publicInfo(f),
+      branch,
+      head,
+      base,
+      bases: names.filter((n) => n !== head),
+      commits: commits || [],
+      ...describeCommits(branch, commits || []),
+      pushed: !!remoteSha,
+      upToDate: remoteSha === localSha,
+      existing: existing ? { number: existing.number, ref: existing.ref, url: existing.url, title: existing.title } : null,
+    };
+  },
+
+  /**
+   * Push local `branch` (a normal push, never forced) and open a pull request for it.
+   * p: { branch, base, title, body, draft, push = true }
+   */
+  async prCreate(cwd, p) {
+    const branch = safeRef(p.branch, 'branch');
+    const base = safeRef(p.base, 'target branch');
+    const title = String(p.title || '').trim();
+    if (!title) throw new Error('Enter a title');
+    const f = await connectedForge(cwd);
+    const api = providers[f.type];
+    const head = await remoteName(cwd, branch);
+    if (head === base) throw new Error('The branch and the target branch are the same');
+    const existing = (await api.list(f)).find((x) => x.head === head && (x.state === 'open' || x.state === 'draft'));
+    if (existing) throw new Error(`${branch} already has an open ${f.type === 'gitlab' ? 'merge request' : 'pull request'}: ${existing.ref} ${existing.title}`);
+    let output = '';
+    if (p.push !== false) {
+      const upstream = await cfg(cwd, `branch.${branch}.merge`);
+      const remote = (await cfg(cwd, `branch.${branch}.remote`)) || f.remote;
+      const args = upstream ? ['push', remote, `${branch}:${head}`] : ['push', '--set-upstream', f.remote, `${branch}:${branch}`];
+      const r = await git(cwd, args, { allowFail: true, timeout: 5 * 60 * 1000, env: { GIT_TERMINAL_PROMPT: '0' } });
+      output = (r.stdout + r.stderr).trim();
+      if (r.code !== 0) {
+        const hint = /rejected|non-fast-forward|fetch first/.test(output) ? ' The remote branch has commits you do not have: pull (or sync the stack) first.' : '';
+        throw new Error(`Could not push ${branch}.${hint}\n${output}`);
+      }
+    } else if (!(await refSha(cwd, `refs/remotes/${f.remote}/${head}`))) {
+      throw new Error(`${branch} is not on ${f.remote} yet; push it first`);
+    }
+    const created = await api.create(f, { head, base, title, body: String(p.body || ''), draft: !!p.draft });
+    return { ...created, output };
+  },
+
+  /** p: { number | branch, threadId, body } */
   async prReply(cwd, p) {
     const body = String(p.body || '').trim();
     if (!body) throw new Error('Write a reply first');
-    const { f, pr, thread } = await threadFor(cwd, p.branch, p.threadId);
+    const { f, pr, thread } = await threadFor(cwd, p, p.threadId);
     await providers[f.type].reply(f, pr, thread, body);
     return true;
   },
 
-  /** p: { branch, threadId, resolved } */
+  /** p: { number | branch, threadId, resolved } */
   async prResolve(cwd, p) {
-    const { f, pr, thread } = await threadFor(cwd, p.branch, p.threadId);
+    const { f, pr, thread } = await threadFor(cwd, p, p.threadId);
     if (!thread.resolvable) throw new Error('This conversation cannot be resolved');
     await providers[f.type].resolve(f, pr, thread, p.resolved !== false);
     return true;
   },
 
-  /** General comment on the PR. p: { branch, body } */
+  /** General comment on the PR. p: { number | branch, body } */
   async prComment(cwd, p) {
     const body = String(p.body || '').trim();
     if (!body) throw new Error('Write a comment first');
-    const { f, pr } = await prFor(cwd, p.branch);
+    const { f, pr } = await prFor(cwd, p);
     await providers[f.type].comment(f, pr, body);
     return true;
   },

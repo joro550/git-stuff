@@ -42,6 +42,9 @@ To use it from other machines (e.g. on a NAS), publish without `127.0.0.1:`, set
 repositories) and `-e GITSTUFF_ALLOWED_HOSTS=nas.local` for the host name you browse to. Prefer HTTPS via
 a reverse proxy, since basic auth over plain HTTP is not encrypted.
 
+The image includes `bash` and GNU coreutils, so repository hooks written as bash scripts (husky,
+pre-commit, lint-staged, ...) run when you commit or push from the container.
+
 In a container, "Reveal in file explorer" has no desktop to open, and file-change detection covers git
 metadata (branches, commits, staging) instantly. Edits from outside appear when you switch back to the tab.
 
@@ -83,7 +86,7 @@ hooks, credential helpers and SSH keys all apply.
 | **Absorb** | **⤵ Absorb** in Changes (or "Fold into earlier commit…" on a file) works out which earlier commit each uncommitted change belongs to, on this branch or a lower branch of the stack, and folds it in (`fixup!` + autosquash). You can change any choice first. The branches above are synced afterwards |
 | **Conflict preview** | Before a stack sync, merge or rebase, gitstuff shows which branches and files would conflict (via `git merge-tree`, nothing is touched). The Stacks screen marks branches whose sync would conflict |
 | **Notifications** | Recent repositories are fetched in the background (every 10 minutes by default). The 🔔 bell, the home dashboard and optional desktop notifications tell you when a branch has new commits on its remote, a stacked branch needs a sync, or a PR is approved, gets changes requested, gets new comments, fails or passes its checks, or is merged |
-| **PR review** | The **Review** screen shows a PR's changes with each review conversation under the line it is about. Reply, resolve or reopen, and add general comments, without leaving gitstuff. Unresolved counts show on the Stacks screen |
+| **PR review** | The **Review** screen lists every open pull request of the repository (author, branches, unresolved comments; filterable), including other people's: their branch is fetched automatically. **+ New pull request** opens one for any local branch: the target defaults to the stack parent or the default branch, the title and description come from its commits, and the branch is pushed first. Pick a pull request to see its changes with each review conversation under the line it is about. Reply, resolve or reopen, and add general comments, without leaving gitstuff. Unresolved counts show on the Stacks screen |
 | **Submodules & LFS** | List submodules with their state; download/update, update to the latest remote commit, check out another commit, sync URLs, add, remove, open in gitstuff. A changed submodule in Changes shows its new commits. Git LFS: set up, track/untrack patterns, see which files are downloaded, pull them; LFS images are previewed with their real content |
 | **Pull requests** | Connect GitHub, GitLab (incl. self-hosted) or **Azure DevOps** (cloud and Server). **Submit** a stack: pushes every branch and opens/updates one PR/MR per branch targeting the branch below it, with a stack map in each description. The Stacks screen shows each PR's state, CI checks and review. When a PR is merged, **Land** retargets the PRs above it, deletes the branch, pulls `main` and syncs the rest of the stack |
 | **Undo** | Ctrl+Z / ↶ / the Undo button on success toasts reverts the last operation: commits, amends, resets (even `--hard`), merges, rebases, stack syncs, branch create/delete/rename, tags, stash save/pop/drop, discards (incl. deleted untracked files) and staging. Refuses (or asks) if things moved on since. History in Activity |

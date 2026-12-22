@@ -273,6 +273,113 @@ test('Azure DevOps: stacked PRs, checks from policies, votes, threads, reply and
   }
 });
 
+test('review list: every open PR of the repo, including ones whose branch exists only on the remote', async () => {
+  fake.az = [];
+  fake.azThreads = {};
+  const r = await makeRepo({ type: 'azure', api: '/az/org', repo: 'My Project/app' });
+  const clone = fs.mkdtempSync(path.join(os.tmpdir(), 'gitstuff-review-clone-'));
+  try {
+    await m.stackSubmit(r.dir, { branch: 'main' });
+    // A colleague pushes a branch and opens a PR for it; it was never fetched here.
+    await git(os.tmpdir(), ['clone', '-q', r.remote, clone]);
+    fs.writeFileSync(path.join(clone, 'theirs.txt'), 'their line 1\ntheir line 2\n');
+    await git(clone, ['add', '-A']);
+    await git(clone, ['-c', 'user.name=C', '-c', 'user.email=c@c', 'commit', '-q', '-m', 'Their change']);
+    await git(clone, ['push', '-q', 'origin', 'HEAD:refs/heads/colleague/feature']);
+    const theirSha = (await git(clone, ['rev-parse', 'HEAD'])).stdout.trim();
+    fake.az.unshift({
+      pullRequestId: 200, title: 'Their change', description: '', status: 'active', isDraft: false,
+      sourceRefName: 'refs/heads/colleague/feature', targetRefName: 'refs/heads/main', lastMergeSourceCommit: { commitId: theirSha },
+      repository: { project: { id: 'proj-1' } }, reviewers: [], createdBy: { displayName: 'Carol' }, creationDate: '2026-12-01T10:00:00Z',
+    });
+    fake.az.push({ ...fake.az[0], pullRequestId: 300, status: 'completed', title: 'Old merged one' });
+    fake.azThreads[200] = [{ id: 5, status: 'active', threadContext: { filePath: '/theirs.txt', rightFileStart: { line: 2 } }, comments: [{ id: 1, content: 'Nit', author: { displayName: 'Ada' }, commentType: 'text' }] }];
+
+    const list = await m.prList(r.dir);
+    assert.deepEqual(list.prs.map((p) => p.ref), ['!200', '!102', '!101'], 'open PRs only, merged ones are left out');
+    const theirs = list.prs[0];
+    assert.equal(theirs.author, 'Carol');
+    assert.equal(theirs.local, null);
+    assert.equal(theirs.unresolved, 1);
+    assert.equal(list.prs[2].local, 'b1', 'PRs from your own branches point at the local branch');
+    assert.equal(theirs.votes, undefined);
+
+    const t = await m.prThreads(r.dir, { number: 200 });
+    assert.equal(t.diffHead, 'origin/colleague/feature', 'the remote branch was fetched and is used');
+    assert.equal(t.local, null);
+    assert.equal(t.headMatches, true);
+    assert.equal(t.threads[0].path, 'theirs.txt');
+    const cmp = await m.compare(r.dir, { base: t.diffBase, head: t.diffHead });
+    assert.deepEqual(cmp.files.map((f) => f.path), ['theirs.txt']);
+
+    const mine = await m.prThreads(r.dir, { number: 101 });
+    assert.equal(mine.diffHead, 'b1');
+    await m.prReply(r.dir, { number: 200, threadId: 5, body: 'Will fix' });
+    assert.equal(fake.azThreads[200][0].comments.at(-1).content, 'Will fix');
+    await assert.rejects(m.prThreads(r.dir, { number: 999 }), /Pull request 999 was not found/);
+  } finally {
+    r.cleanup();
+    fs.rmSync(clone, { recursive: true, force: true });
+  }
+});
+
+test('new pull request: suggested target/title, push, create, and no duplicates', async () => {
+  fake.az = [];
+  fake.azThreads = {};
+  const r = await makeRepo({ type: 'azure', api: '/az/org', repo: 'My Project/app' });
+  try {
+    // A plain branch off main (not stacked, never pushed) with two commits.
+    await r.g('switch', '-q', 'main');
+    await r.g('switch', '-q', '-c', 'fix/login-bug');
+    await r.commit('login.txt', 'a\n', 'Fix the login check');
+    await r.commit('login.txt', 'b\n', 'Add a test for it');
+
+    let d = await m.prDraft(r.dir, { branch: 'fix/login-bug' });
+    assert.equal(d.base, 'main', 'targets the default branch');
+    assert.equal(d.pushed, false);
+    assert.deepEqual(d.commits.map((c) => c.subject), ['Fix the login check', 'Add a test for it']);
+    assert.equal(d.title, 'Login bug');
+    assert.equal(d.body, '- Fix the login check\n- Add a test for it');
+    assert.equal(d.existing, null);
+
+    // A stacked branch targets its parent once that is on the remote.
+    await git(r.dir, ['push', '-q', '-u', 'origin', 'b1']);
+    const stacked = await m.prDraft(r.dir, { branch: 'b2' });
+    assert.equal(stacked.base, 'b1');
+    assert.equal(stacked.title, 'b2 part A', 'one commit: its subject is the title');
+
+    const created = await m.prCreate(r.dir, { branch: 'fix/login-bug', base: d.base, title: 'Fix login', body: 'Details', draft: true });
+    assert.equal(created.ref, '!101');
+    const pr = fake.az[0];
+    assert.equal(pr.sourceRefName, 'refs/heads/fix/login-bug');
+    assert.equal(pr.targetRefName, 'refs/heads/main');
+    assert.equal(pr.isDraft, true);
+    assert.equal(pr.description, 'Details');
+    assert.equal((await git(r.remote, ['rev-parse', 'fix/login-bug'])).stdout.trim(), await r.g('rev-parse', 'fix/login-bug'), 'branch was pushed');
+    assert.equal(await r.g('rev-parse', '--abbrev-ref', 'fix/login-bug@{upstream}'), 'origin/fix/login-bug', 'upstream was set');
+
+    d = await m.prDraft(r.dir, { branch: 'fix/login-bug' });
+    assert.equal(d.existing.ref, '!101');
+    await assert.rejects(m.prCreate(r.dir, { branch: 'fix/login-bug', base: 'main', title: 'Again' }), /already has an open pull request: !101/);
+    await assert.rejects(m.prCreate(r.dir, { branch: 'b2', base: 'main', title: ' ' }), /Enter a title/);
+    await assert.rejects(m.prCreate(r.dir, { branch: 'main', base: 'main', title: 'x' }), /same/);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('review list: not connected is reported, not thrown', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gitstuff-review-'));
+  try {
+    await git(dir, ['init', '-q']);
+    const list = await m.prList(dir);
+    assert.deepEqual(list.prs, []);
+    assert.match(list.forge.error, /No origin remote/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Azure DevOps: long descriptions are shortened but keep the stack map', async () => {
   fake.az = [];
   const r = await makeRepo({ type: 'azure', api: '/az/org', repo: 'My Project/app' });

@@ -95,7 +95,7 @@ export async function takeSnapshot(top, { prs = true } = {}) {
     if (r && !r.forge?.error) {
       forge = r.forge?.type || null;
       for (const [b, x] of Object.entries(r.prs || {})) {
-        pr[b] = { ref: x.ref, url: x.url, title: x.title, state: x.state, review: x.review ?? null, checks: x.checks ?? null, unresolved: x.unresolved ?? null };
+        pr[b] = { number: x.number, ref: x.ref, url: x.url, title: x.title, state: x.state, review: x.review ?? null, checks: x.checks ?? null, unresolved: x.unresolved ?? null };
       }
     } else pr = null; // unknown: don't compare
   }
@@ -131,7 +131,7 @@ export function diffSnapshots(repo, prev, next) {
     for (const [b, now] of Object.entries(next.prs)) {
       const was = prev.prs[b];
       if (!was || was.ref !== now.ref) continue;
-      const pr = { ...base, branch: b, url: now.url, pr: now.ref };
+      const pr = { ...base, branch: b, url: now.url, pr: now.ref, number: now.number ?? null };
       const what = `${now.ref} (${b})`;
       if (now.state === 'merged' && was.state !== 'merged') {
         out.push({ ...pr, kind: 'merged', level: 'success', title: `${what} was merged`, body: `${label}: "${now.title}". You can land it from the Stacks view.` });

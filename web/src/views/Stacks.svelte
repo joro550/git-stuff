@@ -90,7 +90,10 @@
       n.parent ? { label: 'Remove from stack…', danger: !!n.children.length, onClick: () => removeFromStack(n) } : null,
       '-',
       n.parent && !n.parentMissing ? { label: `Compare with ${n.parent}`, onClick: () => navigate('compare', { base: n.parent, head: n.name }) } : null,
-      prs[n.name] && ['open', 'draft'].includes(prs[n.name].state) ? { label: `Review comments on ${prs[n.name].ref}`, onClick: () => navigate('review', { branch: n.name }) } : null,
+      prs[n.name] && ['open', 'draft'].includes(prs[n.name].state) ? { label: `Review comments on ${prs[n.name].ref}`, onClick: () => navigate('review', { number: prs[n.name].number }) } : null,
+      !isRoot && forge?.hasToken && !forge.error && !(prs[n.name] && ['open', 'draft'].includes(prs[n.name].state))
+        ? { label: `Open a ${forge.type === 'gitlab' ? 'merge request' : 'pull request'} for ${n.name}…`, onClick: () => navigate('review', { new: '1', branch: n.name }) }
+        : null,
       { label: 'View history', onClick: () => navigate('history', { ref: n.name }) },
       { label: 'Copy name', onClick: () => copyText(n.name) },
     ];
@@ -136,7 +139,7 @@
     {#if pr.state === 'open' || pr.state === 'draft'}
       <button class="btn btn-ghost btn-xs px-1 {pr.unresolved ? 'text-warning' : 'opacity-60'}" data-review-link
         title={pr.unresolved ? `${pr.unresolved} unresolved comment${pr.unresolved === 1 ? '' : 's'}: review in gitstuff` : 'Review comments in gitstuff'}
-        onclick={() => navigate('review', { branch: n.name })}>💬{#if pr.unresolved}&nbsp;{pr.unresolved}{/if}</button>
+        onclick={() => navigate('review', { number: pr.number })}>💬{#if pr.unresolved}&nbsp;{pr.unresolved}{/if}</button>
     {/if}
   {/if}
 {/snippet}

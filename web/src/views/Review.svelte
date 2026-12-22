@@ -1,23 +1,33 @@
 <script>
-  // Pull request review comments inside gitstuff: the PR's changes with each conversation shown
-  // under the line it is about; reply, resolve, or add a general comment.
+  // Pull request reviews inside gitstuff: every open pull request of the repository; pick one to see
+  // its changes with each conversation under the line it is about, reply, resolve, or comment.
   import { onMount, mount, unmount } from 'svelte';
   import { api, act } from '../lib/api.js';
-  import { app } from '../lib/state.svelte.js';
+  import { app, useRefresh } from '../lib/state.svelte.js';
   import { navigate, replaceHash } from '../lib/router.svelte.js';
-  import { splitPath } from '../lib/format.js';
-  import { localBranchNames, quickPull } from '../lib/actions.js';
+  import { splitPath, relTime, fmtDate } from '../lib/format.js';
+  import { checkout } from '../lib/actions.js';
   import { forgeLabel } from '../lib/stacks.js';
   import SplitPane from '../components/SplitPane.svelte';
   import StatusIcon from '../components/StatusIcon.svelte';
   import DiffView from '../components/DiffView.svelte';
   import ReviewThread from '../components/ReviewThread.svelte';
+  import Badge from '../components/Badge.svelte';
   import Spinner from '../components/Spinner.svelte';
   import Empty from '../components/Empty.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
+  import NewPullRequest from '../components/NewPullRequest.svelte';
+  import { modal } from '../lib/ui.svelte.js';
 
   let { params } = $props();
-  let branch = $state(params.branch || app.overview?.status.branch.head || '');
+
+  // ----- list of pull requests -----
+  let list = $state.raw(null); // prList result
+  let listError = $state(null);
+  let filter = $state('');
+
+  // ----- the selected pull request -----
+  let number = $state(params.number ?? null);
   let data = $state.raw(null); // prThreads result
   let files = $state.raw([]);
   let mergeBase = $state(null);
@@ -28,42 +38,75 @@
   let ctl = $state(null);
   let newComment = $state('');
 
-  const threads = $derived(data?.threads || []);
-  const unresolved = $derived(threads.filter((t) => t.resolvable && !t.resolved).length);
-  const fileNames = $derived(new Set(files.map((f) => f.path)));
-  const perFile = $derived.by(() => {
-    const out = {};
-    for (const t of threads) if (t.path) (out[t.path] ||= []).push(t);
-    return out;
+  const target = $derived(number != null ? { number } : null);
+  const word = $derived(list?.forge?.type === 'gitlab' ? 'merge request' : 'pull request');
+  const words = $derived(list?.forge?.type === 'gitlab' ? 'merge requests' : 'pull requests');
+
+  async function loadList() {
+    try {
+      list = await api('prList');
+      listError = null;
+    } catch (err) {
+      listError = err.message;
+    }
+  }
+
+  const shown = $derived.by(() => {
+    const q = filter.trim().toLowerCase();
+    const prs = list?.prs || [];
+    return q ? prs.filter((p) => `${p.ref} ${p.title} ${p.head} ${p.base} ${p.author || ''}`.toLowerCase().includes(q)) : prs;
   });
-  // Threads that can't be pinned to a line of the shown diff are listed with the general conversation.
-  let placed = $state(new Set());
-  const general = $derived(threads.filter((t) => !t.path || !fileNames.has(t.path)));
+
+  function hash() {
+    replaceHash('review', number != null ? { number, ...(active ? { file: active } : {}) } : {});
+  }
+
+  async function select(n) {
+    number = n;
+    data = null;
+    files = [];
+    active = null;
+    fileDiff = null;
+    ctl = null;
+    hash();
+    await load();
+  }
+
+  function back() {
+    number = null;
+    data = null;
+    active = null;
+    hash();
+    loadList();
+  }
 
   async function load({ keepFile = true } = {}) {
-    const b = branch.trim();
-    if (!b) return;
-    replaceHash('review', { branch: b, ...(active ? { file: active } : {}) });
+    if (number == null) return;
+    const my = number;
     loading = !data;
     error = null;
     try {
-      const r = await api('prThreads', { branch: b });
+      const r = await api('prThreads', { number });
       const cmp = await api('compare', { base: r.diffBase, head: r.diffHead });
+      if (my !== number) return;
       data = r;
       files = cmp.files;
       mergeBase = cmp.mergeBase;
       if (!keepFile || (active && !cmp.files.some((f) => f.path === active))) active = null;
+      hash();
       if (active) await showFile(active);
     } catch (err) {
-      error = err.message;
-      data = null;
+      if (my === number) {
+        error = err.message;
+        data = null;
+      }
     }
     loading = false;
   }
 
   async function showFile(p) {
     active = p;
-    replaceHash('review', { branch: branch.trim(), file: p });
+    hash();
     fileDiff = null;
     ctl = null;
     const f = files.find((x) => x.path === p);
@@ -77,14 +120,27 @@
 
   function showGeneral() {
     active = null;
-    replaceHash('review', { branch: branch.trim() });
+    hash();
   }
+
+  const threads = $derived(data?.threads || []);
+  const unresolved = $derived(threads.filter((t) => t.resolvable && !t.resolved).length);
+  const fileNames = $derived(new Set(files.map((f) => f.path)));
+  const perFile = $derived.by(() => {
+    const out = {};
+    for (const t of threads) if (t.path) (out[t.path] ||= []).push(t);
+    return out;
+  });
+  // Threads that can't be pinned to a line of the shown diff are listed with the general conversation.
+  let placed = $state(new Set());
+  const general = $derived(threads.filter((t) => !t.path || !fileNames.has(t.path)));
 
   // Put each conversation under its line in the rendered diff (DiffView renders plain DOM).
   $effect(() => {
     const c = ctl;
-    const list = active ? perFile[active] || [] : [];
-    if (!c?.root || !list.length) {
+    const ts = active ? perFile[active] || [] : [];
+    const tg = target;
+    if (!c?.root || !ts.length) {
       placed = new Set();
       return;
     }
@@ -99,7 +155,7 @@
       if (ln[0].textContent) byLine.old.set(+ln[0].textContent, r);
       if (ln[1].textContent) byLine.new.set(+ln[1].textContent, r);
     }
-    for (const t of list) {
+    for (const t of ts) {
       const row = t.line != null ? byLine[t.side === 'old' ? 'old' : 'new'].get(t.line) : null;
       if (!row) continue;
       row.classList.remove('folded');
@@ -110,7 +166,7 @@
       td.className = 'px-3 py-1 bg-base-200/40';
       tr.append(td);
       row.after(tr);
-      mounted.push([mount(ReviewThread, { target: td, props: { thread: t, branch: branch.trim(), onchange: () => load() } }), tr]);
+      mounted.push([mount(ReviewThread, { target: td, props: { thread: t, target: tg, onchange: () => load() } }), tr]);
       ok.add(t.id);
     }
     placed = ok;
@@ -126,29 +182,113 @@
 
   async function comment() {
     if (!newComment.trim()) return;
-    if (await act('prComment', { branch: branch.trim(), body: newComment }, { success: 'Comment posted', refresh: false })) {
+    if (await act('prComment', { ...target, body: newComment }, { success: 'Comment posted', refresh: false })) {
       newComment = '';
       load();
     }
   }
 
-  onMount(() => load());
+  async function newPR(branch = null) {
+    const r = await modal({ title: `New ${word}`, wide: true, component: NewPullRequest, props: { branch } });
+    if (r?.number != null) {
+      await loadList();
+      select(r.number);
+    }
+  }
+
+  onMount(async () => {
+    loadList();
+    if (params.new) newPR(params.branch || null);
+    // Older links (and the Stacks screen in earlier versions) name a local branch instead of a number.
+    if (number == null && params.branch && !params.new) {
+      try {
+        const r = await api('prThreads', { branch: params.branch });
+        number = r.pr.number;
+      } catch (err) {
+        error = err.message;
+      }
+    }
+    if (number != null) load();
+  });
+  useRefresh(() => {
+    if (number == null) loadList();
+  });
+
+  const STATE_KIND = { open: 'branch', draft: 'neutral' };
 </script>
+
+{#snippet setupHint(forge)}
+  <div class="p-4 flex flex-col gap-2 items-start">
+    {#if forge?.error}
+      <ErrorBox message={forge.error} />
+    {:else if forge && !forge.hasToken}
+      <Empty text="Connect {forgeLabel(forge)} to see its {words}" sub="Add an access token for {forge.host} under Settings → Code hosting." />
+    {/if}
+    <button class="btn btn-sm" onclick={() => navigate('settings')}>Open Settings → Code hosting</button>
+  </div>
+{/snippet}
 
 <div class="pane" data-review>
   <div class="pane-toolbar">
-    <b>Review</b>
-    <input class="input input-sm w-52" list="review-branches" bind:value={branch} onkeydown={(e) => e.key === 'Enter' && load({ keepFile: false })} placeholder="branch" />
-    <datalist id="review-branches">{#each localBranchNames() as n (n)}<option value={n}></option>{/each}</datalist>
-    <button class="btn btn-sm" onclick={() => load({ keepFile: false })}>Load</button>
-    {#if data}
-      <a class="link text-sm truncate" href={data.pr.url} target="_blank" rel="noopener" title="Open on {forgeLabel(data.forge)}">{data.pr.ref} {data.pr.title} ↗</a>
-      <span class="badge badge-sm {unresolved ? 'badge-warning' : 'badge-success'} badge-soft whitespace-nowrap">{unresolved} unresolved</span>
+    {#if number != null}
+      <button class="btn btn-ghost btn-sm" data-review-back title="All {words}" onclick={back}>← All</button>
+      {#if data}
+        <a class="link text-sm truncate" href={data.pr.url} target="_blank" rel="noopener" title="Open on {forgeLabel(data.forge)}">{data.pr.ref} {data.pr.title} ↗</a>
+        <span class="badge badge-sm {unresolved ? 'badge-warning' : 'badge-success'} badge-soft whitespace-nowrap">{unresolved} unresolved</span>
+      {/if}
+    {:else}
+      <b>Review</b>
+      {#if list?.prs}<span class="text-xs opacity-60">{list.prs.length} open {list.prs.length === 1 ? word : words}</span>{/if}
     {/if}
     <div class="flex-1"></div>
-    <button class="btn btn-ghost btn-sm btn-square" title="Reload comments" onclick={() => load()}>⟳</button>
+    {#if number == null && list?.forge?.hasToken && !list.forge.error}
+      <button class="btn btn-sm btn-primary" data-new-pr-button onclick={() => newPR()}>+ New {word}</button>
+    {/if}
+    <button class="btn btn-ghost btn-sm btn-square" title="Reload" onclick={() => (number != null ? load() : loadList())}>⟳</button>
   </div>
-  {#if loading}
+
+  {#if number == null}
+    <!-- All open pull requests -->
+    <div class="pane-scroll">
+      {#if listError}
+        <div class="p-3"><ErrorBox message={listError} /></div>
+      {:else if !list}
+        <Spinner label="Loading {words}…" />
+      {:else if list.forge?.error || !list.forge?.hasToken}
+        {@render setupHint(list.forge)}
+      {:else}
+        <div class="p-3 pb-0 max-w-5xl">
+          <input class="input input-sm w-full" placeholder="Filter by title, branch, author or number" bind:value={filter} />
+        </div>
+        <div class="p-3 flex flex-col max-w-5xl" data-pr-list>
+          {#each shown as p (p.number)}
+            <button class="flex items-center gap-3 px-3 py-2 text-left border-b border-base-300 hover:bg-base-content/5" data-pr={p.number} onclick={() => select(p.number)}>
+              <span class="font-mono text-sm opacity-70 w-14 flex-none">{p.ref}</span>
+              <span class="flex-1 min-w-0">
+                <span class="flex items-center gap-2">
+                  <span class="font-semibold truncate">{p.title}</span>
+                  {#if p.state === 'draft'}<Badge kind={STATE_KIND[p.state]}>draft</Badge>{/if}
+                  {#if p.local}<Badge kind="head" title="You have this branch locally ({p.local})">local</Badge>{/if}
+                </span>
+                <span class="block text-xs opacity-60 truncate">
+                  <span class="font-mono">{p.head}</span> → <span class="font-mono">{p.base}</span>
+                  {#if p.author} · {p.author}{/if}
+                  {#if p.updated} · <span title={fmtDate(p.updated)}>{relTime(p.updated)}</span>{/if}
+                </span>
+              </span>
+              {#if p.unresolved}
+                <span class="badge badge-sm badge-warning badge-soft whitespace-nowrap" title="Unresolved conversations">💬 {p.unresolved}</span>
+              {:else if p.unresolved === 0}
+                <span class="text-xs opacity-40 whitespace-nowrap" title="No unresolved conversations">💬 0</span>
+              {/if}
+            </button>
+          {:else}
+            <Empty text={list.prs.length ? 'No matches' : `No open ${words}`} sub={list.prs.length ? '' : `Open ${words} on ${forgeLabel(list.forge)} show up here.`} />
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {:else if loading}
     <Spinner />
   {:else if error}
     <div class="p-3 flex flex-col gap-2">
@@ -160,19 +300,30 @@
   {:else if data}
     {#if !data.headMatches}
       <div role="alert" class="alert alert-warning alert-soft rounded-none py-2" data-head-mismatch>
-        <span class="flex-1">Your local <b>{data.diffHead}</b> is not the commit the {data.forge.type === 'gitlab' ? 'merge request' : 'pull request'} shows ({(data.pr.sha || '').slice(0, 7)}). Comments may sit on slightly different lines until you pull or push.</span>
-        {#if app.overview?.status.branch.head === data.diffHead}<button class="btn btn-xs" onclick={() => quickPull()}>Pull</button>{/if}
+        <span class="flex-1">Your local <b>{data.diffHead}</b> is not the commit the {word} shows ({(data.pr.sha || '').slice(0, 7)}). Comments may sit on slightly different lines until you pull or push.</span>
       </div>
     {/if}
     <SplitPane key="review" initial={320}>
       {#snippet a()}
         <div class="pane-scroll">
+          <div class="px-3 py-2 border-b border-base-300 text-xs opacity-70 flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span><span class="font-mono">{data.pr.head}</span> → <span class="font-mono">{data.pr.base}</span></span>
+            {#if data.pr.author}<span>· {data.pr.author}</span>{/if}
+            {#if data.local}
+              {#if app.overview?.status.branch.head !== data.local}
+                <button class="btn btn-xs" title="Check out your local branch {data.local}" onclick={() => checkout(data.local)}>Check out {data.local}</button>
+              {/if}
+            {:else}
+              <button class="btn btn-xs" title="Create a local branch {data.pr.head} tracking {data.diffHead} and switch to it"
+                onclick={async () => (await act('checkoutRemote', { remoteBranch: data.diffHead, localName: data.pr.head }, { success: `Checked out ${data.pr.head}` })) && load()}>Check out locally</button>
+            {/if}
+          </div>
           <div class="lrow {active === null ? 'active' : ''}" role="button" tabindex="-1" onclick={showGeneral}>
             <span>💬</span>
             <span class="flex-1">Conversation & other comments</span>
             {#if general.length}<span class="badge badge-sm">{general.length}</span>{/if}
           </div>
-          <div class="section-head">Files changed ({files.length}) · {data.diffBase} … {data.diffHead}</div>
+          <div class="section-head">Files changed ({files.length})</div>
           {#each files as f (f.path)}
             {@const parts = splitPath(f.path)}
             {@const ts = perFile[f.path] || []}
@@ -195,7 +346,7 @@
             {#if unplaced.length}
               <div class="p-2 flex flex-col gap-1 border-b border-base-300">
                 <div class="text-xs opacity-60">Comments on lines not shown in this diff (the code may have changed):</div>
-                {#each unplaced as t (t.id)}<ReviewThread thread={t} branch={branch.trim()} showLocation onchange={() => load()} />{/each}
+                {#each unplaced as t (t.id)}<ReviewThread thread={t} {target} showLocation onchange={() => load()} />{/each}
               </div>
             {/if}
             {#if !fileDiff}
@@ -214,7 +365,7 @@
                 </details>
               {/if}
               {#each general as t (t.id)}
-                <ReviewThread thread={t} branch={branch.trim()} showLocation onchange={() => load()} />
+                <ReviewThread thread={t} {target} showLocation onchange={() => load()} />
               {:else}
                 <Empty text="No general comments yet" />
               {/each}
@@ -229,7 +380,5 @@
         </div>
       {/snippet}
     </SplitPane>
-  {:else}
-    <Empty text="Pick a branch with an open pull request" />
   {/if}
 </div>

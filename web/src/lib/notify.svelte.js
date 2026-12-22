@@ -64,7 +64,7 @@ export async function requestBrowserPermission() {
 /** Jump to the place an event is about. */
 export async function openEvent(ev) {
   if (ev.repo !== app.repo && !(await openRepo(ev.repo))) return;
-  if (ev.kind === 'comments' || (ev.kind === 'review' && ev.branch)) navigate('review', { branch: ev.branch });
+  if (ev.kind === 'comments' || ev.kind === 'review') navigate('review', ev.number != null ? { number: ev.number } : { branch: ev.branch });
   else if (ev.kind === 'stack' || ev.kind === 'merged' || ev.kind === 'closed') navigate('stacks');
   else if (ev.kind === 'checks' && ev.url) window.open(ev.url, '_blank', 'noopener');
   else if (ev.kind === 'behind') navigate('history', { ref: ev.branch });

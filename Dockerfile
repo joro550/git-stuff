@@ -16,7 +16,9 @@ RUN npm run build
 FROM node:22-alpine
 
 # git (+ ssh for git@ remotes, gnupg for signed commits), tini to forward signals to node.
-RUN apk add --no-cache git git-lfs openssh-client gnupg tini ca-certificates \
+# bash + coreutils: repository hooks (husky, pre-commit, lint-staged, ...) and credential helpers
+# are often bash scripts using GNU tools; Alpine only has busybox sh, so pushes and commits failed.
+RUN apk add --no-cache git git-lfs openssh-client gnupg tini ca-certificates bash coreutils \
  # Mounted repositories are owned by the host user, not the container user; trust them.
  && git config --system --add safe.directory '*' \
  # Git LFS filters for every repository (large files are downloaded on checkout/pull).
