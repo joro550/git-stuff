@@ -31,11 +31,30 @@ hooks, credential helpers and SSH keys all apply.
 | **Stashes** | Create (incl. untracked / staged only / keep index), view files & diffs, apply, pop, drop, branch from stash |
 | **Tags & remotes** | Create annotated/lightweight tags, push, delete locally/remotely; add / rename / edit / prune remotes, open remote in browser |
 | **Compare** | Ahead/behind commits and three-dot file diff between any two refs |
+| **Review** | Review GitHub, GitLab and Azure DevOps pull requests, comment on diff lines, request changes, approve and complete; inspect checks and track files reviewed locally |
 | **Reflog** | Every position HEAD has been at — recover from bad resets and rebases |
 | **Insights** | Commit counts, contributors, commits per month, weekday × hour heatmap, hotspot files, repo size, `git gc` |
 | **Console & activity** | Run any git command; log of every mutating command gitstuff ran |
 | **Settings** | Commit identity, recommended config toggles, edit any local/global config |
 | **General** | Fetch / pull (merge/rebase/ff-only) / push (force-with-lease) in the top bar, branch switcher (Ctrl+B), command palette (Ctrl+K), `1`–`9` to switch views, `r` to refresh, 14 daisyUI themes (◐ button or `?theme=nord`), recent repos, folder browser, clone & init |
+
+## Pull request reviews
+
+Configure a host and access token under Settings → Code hosting. The Review view shows conversations,
+checks and merge readiness; click a diff line number to start a conversation or mark files reviewed.
+Progress is saved in this browser for the exact verified PR diff and is not shared with the host.
+The Review inbox checks recently opened repositories on demand; refresh it to see updates. Results
+depend on provider access and limits, which are shown in the inbox. GitLab includes assigned reviewers
+who have not approved, while Azure DevOps includes reviewers with no vote.
+
+Completion displays the available checks and conversation warnings, but the hosting service remains
+the authority on merge policies. Some checks or build details may be unavailable due to permissions
+or provider limits. GitLab request-changes uses its GraphQL API; GitLab and Azure post the explanatory
+comment before setting the review state and report if that second step fails.
+
+For connection problems, Settings → Code hosting → Network diagnostics tests reachability without
+the token and offers VPN, DNS, TLS and proxy hints. It does not test authentication or configure a
+proxy, and may not see system VPN or proxy settings.
 
 ## Security
 

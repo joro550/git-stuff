@@ -10,14 +10,15 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'gitstuff-home-'));
 process.env.GITSTUFF_HOME = home;
 process.env.GITHUB_TOKEN = 'gh-test-token';
 process.env.GITLAB_TOKEN = 'gl-test-token';
+process.env.AZURE_DEVOPS_TOKEN = 'az-test-token';
 const { git } = await import('../src/git.js');
 const { repoMethods: m } = await import('../src/repo.js');
-const { parseRemoteUrl } = await import('../src/forge.js');
+const { parseRemoteUrl, networkFailure } = await import('../src/forge.js');
 const { forgeAppMethods } = await import('../src/forge.js');
 
 // ----- fake API ---------------------------------------------------------------------------
 
-const fake = { prs: [], seen: [], authOk: true };
+const fake = { prs: [], azPrs: [], seen: [], calls: [], authOk: true, denyRequired: false, hideList: false };
 let api;
 let apiUrl;
 
@@ -31,13 +32,23 @@ function handleGitHub(req, res, url, body) {
   const p = url.pathname;
   let mm;
   if (p === '/user') return json(res, 200, { login: 'ada' });
+  if (p === '/graphql') return json(res, 200, { data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
+  if (/\/issues\/\d+\/comments$/.test(p) && req.method === 'GET') return json(res, 200, []);
+  if (p === '/search/issues') {
+    assert.match(url.searchParams.get('q'), /review-requested:@me/);
+    return json(res, 200, { total_count: fake.prs.length, items: fake.prs.map((pr) => ({ number: pr.number, title: pr.title, html_url: pr.html_url })) });
+  }
   if (p === '/repos/acme/app/pulls' && req.method === 'GET') return json(res, 200, fake.prs);
   if (p === '/repos/acme/app/pulls' && req.method === 'POST') {
     if (fake.prs.some((x) => x.head.ref === body.head && x.state === 'open')) return json(res, 422, { message: 'Validation Failed', errors: [{ message: 'A pull request already exists' }] });
     const n = fake.prs.length + 1;
-    const pr = { number: n, html_url: `https://github.test/acme/app/pull/${n}`, title: body.title, body: body.body, draft: body.draft, state: 'open', merged_at: null, head: { ref: body.head, sha: `sha${n}`, repo: { full_name: 'acme/app' } }, base: { ref: body.base } };
+    const pr = { number: n, html_url: `https://github.test/acme/app/pull/${n}`, title: body.title, body: body.body, draft: body.draft, state: 'open', merged_at: null, head: { ref: body.head, sha: `sha${n}`, repo: { full_name: 'acme/app' } }, base: { ref: body.base, sha: 'base-sha' } };
     fake.prs.unshift(pr);
     return json(res, 201, pr);
+  }
+  if ((mm = p.match(/^\/repos\/acme\/app\/pulls\/(\d+)$/)) && req.method === 'GET') {
+    const pr = fake.prs.find((x) => x.number === +mm[1]);
+    return pr ? json(res, 200, { ...pr, mergeable: true, mergeable_state: 'clean' }) : json(res, 404, { message: 'Not Found' });
   }
   if ((mm = p.match(/^\/repos\/acme\/app\/pulls\/(\d+)$/)) && req.method === 'PATCH') {
     const pr = fake.prs.find((x) => x.number === +mm[1]);
@@ -48,13 +59,17 @@ function handleGitHub(req, res, url, body) {
   if ((mm = p.match(/^\/repos\/acme\/app\/pulls\/(\d+)\/reviews$/)) && req.method === 'POST') {
     return json(res, 200, { state: body.event });
   }
+  if (/\/pulls\/\d+\/comments$/.test(p) && req.method === 'POST') return json(res, 201, {});
+  if (/\/branches\/.*\/protection\/required_status_checks$/.test(p)) {
+    return fake.denyRequired ? json(res, 403, { message: 'Forbidden' }) : json(res, 200, { contexts: ['build'] });
+  }
   if ((mm = p.match(/^\/repos\/acme\/app\/pulls\/(\d+)\/merge$/)) && req.method === 'PUT') {
     const pr = fake.prs.find((x) => x.number === +mm[1]);
     pr.state = 'closed';
     pr.merged_at = new Date().toISOString();
     return json(res, 200, { merged: true, merge_method: body.merge_method });
   }
-  if (/\/check-runs$/.test(p)) return json(res, 200, { check_runs: [{ status: 'completed', conclusion: 'success' }, { status: 'in_progress', conclusion: null }] });
+  if (/\/check-runs$/.test(p)) return json(res, 200, { check_runs: [{ name: 'build', status: 'completed', conclusion: 'success' }, { name: 'test', status: 'in_progress', conclusion: null }] });
   if (/\/status$/.test(p)) return json(res, 200, { total_count: 0, state: 'pending' });
   if (/\/reviews$/.test(p)) return json(res, 200, [{ user: { login: 'bob' }, state: 'COMMENTED' }, { user: { login: 'bob' }, state: 'APPROVED' }]);
   return json(res, 404, { message: `Not Found: ${req.method} ${p}` });
@@ -65,7 +80,8 @@ function handleGitLab(req, res, url, body) {
   const p = decodeURIComponent(url.pathname);
   let mm;
   if (p === '/user') return json(res, 200, { username: 'ada' });
-  if (p === '/projects/group/sub/app/merge_requests' && req.method === 'GET') return json(res, 200, fake.prs);
+  if (p === '/api/graphql' && req.method === 'POST') return json(res, 200, { data: { mergeRequestRequestChanges: { errors: [] } } });
+  if (p === '/projects/group/sub/app/merge_requests' && req.method === 'GET') return json(res, 200, fake.hideList && url.searchParams.get('state') === 'all' ? [] : fake.prs);
   if (p === '/projects/group/sub/app/merge_requests' && req.method === 'POST') {
     const iid = fake.prs.length + 1;
     const mr = { iid, web_url: `https://gitlab.test/group/sub/app/-/merge_requests/${iid}`, title: body.title, description: body.description, state: 'opened', draft: body.title.startsWith('Draft:'), source_branch: body.source_branch, target_branch: body.target_branch, sha: `sha${iid}` };
@@ -80,6 +96,7 @@ function handleGitLab(req, res, url, body) {
     mr.state = 'merged';
     return json(res, 200, mr);
   }
+  if (/\/merge_requests\/\d+\/(discussions|notes)$/.test(p) && req.method === 'POST') return json(res, 201, {});
   if ((mm = p.match(/^\/projects\/group\/sub\/app\/merge_requests\/(\d+)$/))) {
     const mr = fake.prs.find((x) => x.iid === +mm[1]);
     if (req.method === 'PUT') {
@@ -91,9 +108,23 @@ function handleGitLab(req, res, url, body) {
       }
     }
     if (req.method === 'POST' && p.endsWith('/approve')) return json(res, 201, { approved: true });
-    return json(res, 200, { ...mr, head_pipeline: { status: 'failed' } });
+    return json(res, 200, { ...mr, diff_refs: { base_sha: 'merge-base', start_sha: 'base-sha', head_sha: mr.sha }, head_pipeline: { status: 'failed' } });
   }
-  if (/\/approvals$/.test(p)) return json(res, 200, { approved: false });
+  if (/\/approvals$/.test(p)) return json(res, 200, { approved: false, user_has_approved: false });
+  return json(res, 404, { message: `Not Found: ${req.method} ${p}` });
+}
+
+function handleAzure(req, res, url, body) {
+  if (req.headers.authorization !== `Basic ${Buffer.from(':az-test-token').toString('base64')}`) return json(res, 401, { message: 'Bad credentials' });
+  const p = decodeURIComponent(url.pathname);
+  if (p === '/org/_apis/connectionData') return json(res, 200, { authenticatedUser: { id: 'user-id' } });
+  if (p === '/org/My Project/_apis/policy/evaluations') return json(res, 200, { value: [{ status: 'rejected', context: { buildId: 7 }, configuration: { isBlocking: true, type: { displayName: 'Build' } } }] });
+  if (p === '/org/My Project/_apis/build/builds/7/timeline') return json(res, 200, { records: [{ type: 'Job', name: 'Compile', result: 'failed', issues: [{ type: 'error', message: 'Compilation failed' }] }] });
+  if (/\/pullrequests$/i.test(p) && req.method === 'GET') return json(res, 200, { value: fake.hideList && url.searchParams.get('searchCriteria.status') === 'all' ? [] : fake.azPrs });
+  if (/\/pullrequests\/1$/i.test(p) && req.method === 'GET') return json(res, 200, { ...fake.azPrs[0], mergeStatus: 'conflicts' });
+  if (/\/pullrequests\/1\/statuses$/i.test(p)) return json(res, 200, { value: [{ state: 'failed', context: { name: 'CI' }, targetUrl: 'https://example.test/ci' }] });
+  if (/\/pullrequests\/1\/threads$/i.test(p) && req.method === 'POST') return json(res, 200, {});
+  if (/\/pullrequests\/1\/reviewers\/user-id$/i.test(p) && req.method === 'PUT') return json(res, 200, { vote: body.vote });
   return json(res, 404, { message: `Not Found: ${req.method} ${p}` });
 }
 
@@ -105,8 +136,11 @@ before(async () => {
       const url = new URL(req.url, 'http://x');
       const body = raw ? JSON.parse(raw) : {};
       fake.seen.push(`${req.method} ${url.pathname}`);
+      fake.calls.push({ method: req.method, path: url.pathname, body });
       if (url.pathname.startsWith('/gh')) return handleGitHub(req, res, new URL(req.url.slice(3), 'http://x'), body);
+      if (url.pathname.startsWith('/gl/api/v4')) return handleGitLab(req, res, new URL(req.url.slice('/gl/api/v4'.length), 'http://x'), body);
       if (url.pathname.startsWith('/gl')) return handleGitLab(req, res, new URL(req.url.slice(3), 'http://x'), body);
+      if (url.pathname.startsWith('/az')) return handleAzure(req, res, new URL(req.url.slice(3), 'http://x'), body);
       json(res, 404, {});
     });
   });
@@ -135,7 +169,7 @@ async function makeRepo(type) {
   for (const [k, v] of [['user.name', 'T'], ['user.email', 't@t'], ['core.autocrlf', 'false']]) await g('config', k, v);
   await g('remote', 'add', 'origin', remote);
   await g('config', 'gitstuff.forge.type', type);
-  await g('config', 'gitstuff.forge.api', `${apiUrl}/${type === 'github' ? 'gh' : 'gl'}`);
+  await g('config', 'gitstuff.forge.api', `${apiUrl}/${type === 'github' ? 'gh' : 'gl/api/v4'}`);
   await g('config', 'gitstuff.forge.repo', type === 'github' ? 'acme/app' : 'group/sub/app');
   await commit('base.txt', 'base\n', 'main 1');
   await g('push', '-q', '-u', 'origin', 'main');
@@ -156,6 +190,14 @@ test('remote URL parsing', () => {
   assert.deepEqual(parseRemoteUrl('https://user@gitlab.example.com/group/sub/app.git'), { host: 'gitlab.example.com', path: 'group/sub/app' });
   assert.deepEqual(parseRemoteUrl('ssh://git@github.com:22/acme/app'), { host: 'github.com', path: 'acme/app' });
   assert.equal(parseRemoteUrl('C:\\repos\\app'), null);
+});
+
+test('network diagnostics classify nested connection and certificate failures', () => {
+  const connect = networkFailure({ cause: { code: 'ETIMEDOUT', errors: [{ code: 'ECONNREFUSED' }] } });
+  assert.deepEqual(connect.codes, ['ETIMEDOUT', 'ECONNREFUSED']);
+  assert.match(connect.hint, /VPN.*firewall.*proxy/);
+  assert.match(networkFailure({ cause: { code: 'SELF_SIGNED_CERT_IN_CHAIN' } }).hint, /certificate/);
+  assert.match(networkFailure({ cause: { code: 'ENOTFOUND' } }).hint, /DNS/);
 });
 
 test('GitHub: submit opens one PR per stacked branch targeting its parent, then lands a merged one', async () => {
@@ -251,6 +293,114 @@ test('approve and complete a pull request from the interface RPC', async () => {
     assert.equal((await m.prMerge(r.dir, { number: pr.number, method: 'squash' })).merged, true);
     assert.equal(pr.merged_at !== null, true);
   } finally {
+    r.cleanup();
+  }
+});
+
+test('review operations expose checks, preserve diff identity and reject stale actions', async () => {
+  fake.prs = [];
+  fake.calls = [];
+  const r = await makeRepo('github');
+  try {
+    await r.g('push', '-q', '-u', 'origin', 'b1');
+    await m.prCreate(r.dir, { branch: 'b1', base: 'main', title: 'Review me', push: false });
+    const pr = fake.prs[0];
+    const params = { number: pr.number, sha: pr.head.sha };
+    const status = await m.prStatus(r.dir, params);
+    assert.equal(status.sha, pr.head.sha);
+    assert.deepEqual(status.blockers, []);
+    assert.deepEqual(status.warnings, []);
+    assert.deepEqual(status.checks.map((c) => [c.name, c.status, c.required]), [['build', 'success', true], ['test', 'in_progress', false]]);
+    fake.denyRequired = true;
+    assert.match((await m.prStatus(r.dir, params)).warnings[0], /Required checks.*403/);
+    fake.denyRequired = false;
+    await m.prRequestChanges(r.dir, { ...params, body: 'Please fix this' });
+    assert.equal(fake.calls.findLast((c) => c.path.endsWith('/reviews')).body.event, 'REQUEST_CHANGES');
+    await m.prInlineComment(r.dir, { ...params, baseSha: 'base-sha', path: 'one.txt', oldPath: 'one.txt', side: 'new', line: 3, oldLine: null, newLine: 3, body: 'A comment' });
+    const comment = fake.calls.findLast((c) => c.path.endsWith('/comments')).body;
+    assert.deepEqual(comment, { body: 'A comment', commit_id: pr.head.sha, path: 'one.txt', line: 3, side: 'RIGHT' });
+    await assert.rejects(m.prInlineComment(r.dir, { ...params, sha: 'old', baseSha: 'base-sha', path: 'one.txt', oldPath: 'one.txt', side: 'new', line: 3, newLine: 3, body: 'A comment' }), /changed/);
+    await assert.rejects(m.prMerge(r.dir, { ...params, sha: 'old' }), /changed/);
+    const inbox = await m.prInbox(r.dir);
+    assert.equal(inbox.prs[0].number, pr.number);
+    assert.equal(inbox.truncated, false);
+  } finally {
+    fake.denyRequired = false;
+    r.cleanup();
+  }
+});
+
+test('GitLab review requests and inline discussions use current diff refs', async () => {
+  fake.prs = [];
+  fake.calls = [];
+  const r = await makeRepo('gitlab');
+  try {
+    await r.g('push', '-q', '-u', 'origin', 'b1');
+    await m.prCreate(r.dir, { branch: 'b1', base: 'main', title: 'Review me', push: false });
+    const mr = fake.prs[0];
+    const params = { number: mr.iid, sha: mr.sha };
+    await m.prRequestChanges(r.dir, { ...params, body: 'Please fix this' });
+    assert.ok(fake.calls.some((c) => c.path === '/gl/api/graphql' && c.body.query.includes('mergeRequestRequestChanges')));
+    await m.prInlineComment(r.dir, { ...params, baseSha: 'base-sha', path: 'one.txt', oldPath: 'old.txt', side: 'old', line: 2, oldLine: 2, newLine: null, body: 'A comment' });
+    const position = fake.calls.findLast((c) => c.path.endsWith('/discussions')).body.position;
+    assert.deepEqual(position, { position_type: 'text', base_sha: 'merge-base', start_sha: 'base-sha', head_sha: mr.sha, old_path: 'old.txt', new_path: 'one.txt', old_line: 2 });
+    await assert.rejects(m.prInlineComment(r.dir, { ...params, baseSha: 'stale', path: 'one.txt', oldPath: 'one.txt', side: 'new', line: 1, newLine: 1, body: 'A comment' }), /changed/);
+    assert.equal((await m.prInbox(r.dir)).prs[0].number, mr.iid);
+    fake.hideList = true;
+    assert.equal((await m.prStatus(r.dir, params)).sha, mr.sha);
+  } finally {
+    fake.hideList = false;
+    r.cleanup();
+  }
+});
+
+test('GitHub fork pull requests open from their pull ref without using a same-named local branch', async () => {
+  fake.prs = [];
+  const r = await makeRepo('github');
+  try {
+    await r.g('push', '-q', '-u', 'origin', 'b1');
+    await m.prCreate(r.dir, { branch: 'b1', base: 'main', title: 'Fork review', push: false });
+    const pr = fake.prs[0];
+    pr.head.sha = await r.g('rev-parse', 'b1');
+    pr.base.sha = await r.g('rev-parse', 'main');
+    pr.head.repo.full_name = 'other/fork';
+    await git(r.remote, [`--git-dir=${r.remote}`, 'update-ref', 'refs/pull/1/head', pr.head.sha]);
+    const result = await m.prThreads(r.dir, { number: 1 });
+    assert.equal(result.pr.fork, true);
+    assert.equal(result.local, null);
+    assert.equal(result.diffHeadSha, pr.head.sha);
+    assert.equal(result.baseMatches, true);
+    assert.match(result.diffHead, /gitstuff-pr\/1$/);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('Azure review operations use votes, line contexts, policies and reviewer identity', async () => {
+  fake.calls = [];
+  fake.azPrs = [{ pullRequestId: 1, title: 'Review me', status: 'active', sourceRefName: 'refs/heads/b1', targetRefName: 'refs/heads/main', lastMergeSourceCommit: { commitId: 'head-sha' }, lastMergeTargetCommit: { commitId: 'base-sha' }, repository: { project: { id: 'project-id' } }, reviewers: [{ id: 'user-id', vote: 0 }] }];
+  const r = await makeRepo('github');
+  try {
+    await r.g('config', 'gitstuff.forge.type', 'azure');
+    await r.g('config', 'gitstuff.forge.api', `${apiUrl}/az/org`);
+    await r.g('config', 'gitstuff.forge.repo', 'My Project/app');
+    const params = { number: 1, sha: 'head-sha' };
+    const status = await m.prStatus(r.dir, params);
+    assert.ok(status.blockers.some((b) => b.includes('Build: rejected')));
+    assert.ok(status.blockers.some((b) => b.includes('conflicts')));
+    assert.ok(status.checks.some((c) => c.name === 'CI' && c.status === 'failed'));
+    assert.ok(status.checks.some((c) => c.name === '7: Compile' && c.details.includes('Compilation failed')));
+    await m.prRequestChanges(r.dir, { ...params, body: 'Please fix' });
+    assert.equal(fake.calls.findLast((c) => c.path.endsWith('/reviewers/user-id')).body.vote, -5);
+    await m.prInlineComment(r.dir, { ...params, baseSha: 'base-sha', path: 'one.txt', oldPath: 'one.txt', side: 'new', line: 4, oldLine: null, newLine: 4, body: 'A comment' });
+    assert.deepEqual(fake.calls.findLast((c) => c.path.endsWith('/threads')).body.threadContext, { filePath: '/one.txt', rightFileStart: { line: 4, offset: 1 }, rightFileEnd: { line: 4, offset: 1 } });
+    assert.equal((await m.prInbox(r.dir)).prs[0].number, 1);
+    fake.azPrs[0].reviewers[0].vote = 10;
+    assert.equal((await m.prInbox(r.dir)).prs.length, 0);
+    fake.hideList = true;
+    assert.equal((await m.prStatus(r.dir, params)).sha, 'head-sha');
+  } finally {
+    fake.hideList = false;
     r.cleanup();
   }
 });

@@ -13,6 +13,9 @@
   let token = $state('');
   let apiUrl = $state('');
   let testing = $state(false);
+  let diagnosing = $state(false);
+  let diagnostic = $state.raw(null);
+  let diagnosticError = $state(null);
 
   async function load() {
     const [i, h] = await Promise.all([api('forgeInfo').catch((e) => ({ error: e.message })), api('forgeHosts', {}, { repo: null })]);
@@ -62,6 +65,19 @@
     testing = false;
   }
 
+  async function diagnose() {
+    diagnosing = true;
+    diagnosticError = null;
+    diagnostic = null;
+    try {
+      diagnostic = await api('forgeDiagnostics');
+    } catch (err) {
+      diagnosticError = err.message;
+    } finally {
+      diagnosing = false;
+    }
+  }
+
   async function remove(h) {
     if (!(await confirmDialog(`Forget ${h}?`, 'Removes the saved token for this host.', { danger: true, confirmLabel: 'Forget' }))) return;
     await api('forgeRemove', { host: h }, { repo: null });
@@ -88,7 +104,19 @@
         <Badge kind={info.type === 'gitlab' ? 'tag' : info.type === 'azure' ? 'info' : 'neutral'}>{LABEL[info.type] || info.type}</Badge>
         {#if info.hasToken}<Badge kind="branch">token configured</Badge>{:else}<Badge kind="danger">no token</Badge>{/if}
         {#if info.hasToken}<button class="btn btn-xs" disabled={testing} onclick={test}>{testing ? 'Testing…' : 'Test connection'}</button>{/if}
+        <button class="btn btn-xs" disabled={diagnosing} onclick={diagnose}>{diagnosing ? 'Checking…' : 'Network diagnostics'}</button>
       {/if}
+    </div>
+  {/if}
+  {#if diagnosticError}
+    <div role="alert" class="alert alert-error alert-soft text-sm">{diagnosticError}</div>
+  {:else if diagnostic}
+    <div role="status" class="alert {diagnostic.reachable ? 'alert-success' : 'alert-warning'} alert-soft text-sm">
+      <div>
+        <div>{diagnostic.reachable ? `Host reached (HTTP ${diagnostic.status}); authentication was not tested.` : `${diagnostic.codes.length ? diagnostic.codes.join(', ') + ': ' : ''}${diagnostic.hint}`}</div>
+        <div>Proxy environment variables: {diagnostic.proxyConfigured ? 'configured' : 'not detected'}. Possible VPN interface: {diagnostic.possibleVpn ? 'detected' : 'not detected'}.</div>
+        <div>System proxy and VPN settings may not be visible to the app.</div>
+      </div>
     </div>
   {/if}
 

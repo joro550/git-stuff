@@ -57,7 +57,7 @@
         {@const C = d.component}
         <C {...d.props} close={d.close} />
       {/if}
-      {#if d.intro}<p class="text-sm text-base-content/70">{d.intro}</p>{/if}
+      {#if d.intro}<p class="text-sm text-base-content/70 whitespace-pre-wrap">{d.intro}</p>{/if}
       {#if d.message}<p class="whitespace-pre-wrap">{d.message}</p>{/if}
       {#if d.list?.length}
         <ul class="list-disc pl-5 max-h-56 overflow-auto font-mono text-xs">{#each d.list as item (item)}<li>{item}</li>{/each}</ul>

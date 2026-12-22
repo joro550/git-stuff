@@ -92,6 +92,7 @@
   .diff-table td.ln { @apply w-12 px-1.5 text-right text-[11px] text-base-content/40 select-none bg-base-200 border-r border-base-300; }
   .diff-single .diff-table td.ln { @apply w-14; }
   .diff-table td.ln.sel { @apply cursor-pointer hover:bg-primary/20 hover:text-primary; }
+  .review-commentable .diff-table td.ln { @apply cursor-pointer hover:bg-primary/20 hover:text-primary; }
   .diff-table td.code { @apply whitespace-pre-wrap break-all [tab-size:4]; }
   .diff-table .sign { @apply inline-block w-3.5 text-base-content/40 select-none; }
   .diff-table tr.add td, .diff-table td.code.add { background: color-mix(in oklab, var(--color-success) 14%, transparent); }

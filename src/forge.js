@@ -15,6 +15,7 @@ import { loadStore, saveStore } from './store.js';
 import { readStackConfig, childrenOf, pushBranch, effectiveBase, stackMethods } from './stack.js';
 import { repoMethods } from './repo.js';
 import { appMethods } from './app.js';
+import os from 'node:os';
 
 const MARK_START = '<!-- gitstuff-stack -->';
 const MARK_END = '<!-- /gitstuff-stack -->';
@@ -130,6 +131,30 @@ function publicInfo(f) {
 
 // ----- HTTP clients ---------------------------------------------------------------------
 
+export function networkFailure(err) {
+  const codes = new Set();
+  const seen = new Set();
+  function collect(e) {
+    if (!e || seen.has(e)) return;
+    seen.add(e);
+    if (typeof e.code === 'string') codes.add(e.code);
+    if (e.name === 'TimeoutError') codes.add('ETIMEDOUT');
+    collect(e.cause);
+    for (const child of e.errors || []) collect(child);
+  }
+  collect(err);
+  const all = [...codes];
+  const has = (pattern) => all.some((code) => pattern.test(code));
+  const hint = has(/CERT|TLS|SSL|UNABLE_TO_VERIFY|SELF_SIGNED/)
+    ? 'TLS certificate verification failed. Ask your network administrator about the trusted certificate chain.'
+    : has(/ENOTFOUND|EAI_AGAIN/)
+      ? 'DNS lookup failed. Check your VPN and DNS settings.'
+      : has(/ETIMEDOUT|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|ECONNRESET/)
+        ? 'The connection failed. Check VPN routing, firewall rules and proxy requirements.'
+        : 'Check VPN, DNS, firewall and proxy settings.';
+  return { codes: all, hint };
+}
+
 async function request(f, method, pathOrUrl, body) {
   if (!f.token) throw new Error(`No access token for ${f.host}. Add one under Settings → Code hosting.`);
   const url = /^https?:\/\//.test(pathOrUrl) ? pathOrUrl : f.apiUrl + pathOrUrl;
@@ -145,7 +170,8 @@ async function request(f, method, pathOrUrl, body) {
   try {
     res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30000) });
   } catch (err) {
-    throw new Error(`Could not reach ${f.apiUrl}: ${err.cause?.message || err.message}`);
+    const failure = networkFailure(err);
+    throw new Error(`Could not reach ${f.apiUrl}: ${failure.codes.join(', ') || err.cause?.message || err.message}. ${failure.hint}`);
   }
   const label = FORGE_LABEL[f.type];
   // Azure DevOps answers a bad/expired token with a sign-in page instead of an error status.
@@ -205,25 +231,46 @@ function summarizeGitHubChecks(runs, status) {
 
 const GITLAB_PIPELINE = { success: 'success', failed: 'failure', canceled: 'failure', running: 'pending', pending: 'pending', created: 'pending', preparing: 'pending', waiting_for_resource: 'pending', scheduled: 'pending', manual: 'pending' };
 
+function githubPr(f, p) {
+  return {
+    number: p.number, ref: `#${p.number}`, url: p.html_url, title: p.title, body: p.body || '',
+    state: p.merged_at ? 'merged' : p.state === 'closed' ? 'closed' : p.draft ? 'draft' : 'open',
+    head: p.head.ref, base: p.base.ref, baseSha: p.base.sha || null, sha: p.head.sha,
+    author: p.user?.login || null, updated: p.updated_at || null,
+    fork: !!p.head.repo && p.head.repo.full_name.toLowerCase() !== f.repo.toLowerCase(),
+  };
+}
+
+function gitlabPr(m) {
+  return {
+    number: m.iid, ref: `!${m.iid}`, url: m.web_url, title: m.title, body: m.description || '',
+    state: m.state === 'merged' ? 'merged' : m.state === 'opened' ? (m.draft || m.work_in_progress ? 'draft' : 'open') : 'closed',
+    head: m.source_branch, base: m.target_branch, baseSha: m.diff_refs?.start_sha || null, sha: m.sha,
+    fork: !!m.source_project_id && !!m.target_project_id && m.source_project_id !== m.target_project_id,
+    author: m.author?.username || m.author?.name || null, updated: m.updated_at || null,
+  };
+}
+
+function azurePr(f, p) {
+  const strip = (ref) => String(ref || '').replace(/^refs\/heads\//, '');
+  return {
+    number: p.pullRequestId, ref: `!${p.pullRequestId}`, url: `${f.webUrl}/pullrequest/${p.pullRequestId}`,
+    title: p.title, body: p.description || '',
+    state: p.status === 'completed' ? 'merged' : p.status === 'abandoned' ? 'closed' : p.isDraft ? 'draft' : 'open',
+    head: strip(p.sourceRefName), base: strip(p.targetRefName),
+    baseSha: p.lastMergeTargetCommit?.commitId || null, sha: p.lastMergeSourceCommit?.commitId || null,
+    author: p.createdBy?.displayName || p.createdBy?.uniqueName || null, updated: p.creationDate || null,
+    projectId: p.repository?.project?.id || null, votes: (p.reviewers || []).map((x) => x.vote),
+  };
+}
+
 const providers = {
   github: {
     async list(f) {
       const prs = await request(f, 'GET', `/repos/${f.repo}/pulls?state=all&per_page=100&sort=updated&direction=desc`);
       return prs
         .filter((p) => !p.head.repo || p.head.repo.full_name.toLowerCase() === f.repo.toLowerCase())
-        .map((p) => ({
-          number: p.number,
-          ref: `#${p.number}`,
-          url: p.html_url,
-          title: p.title,
-          body: p.body || '',
-          state: p.merged_at ? 'merged' : p.state === 'closed' ? 'closed' : p.draft ? 'draft' : 'open',
-          head: p.head.ref,
-          base: p.base.ref,
-          sha: p.head.sha,
-          author: p.user?.login || null,
-          updated: p.updated_at || null,
-        }));
+        .map((p) => githubPr(f, p));
     },
     async details(f, pr) {
       const [runs, status, reviews] = await Promise.all([
@@ -242,25 +289,13 @@ const providers = {
     create: (f, { head, base, title, body, draft }) => request(f, 'POST', `/repos/${f.repo}/pulls`, { head, base, title, body, draft: !!draft }).then((p) => ({ number: p.number, ref: `#${p.number}`, url: p.html_url })),
     update: (f, number, { base, body }) => request(f, 'PATCH', `/repos/${f.repo}/pulls/${number}`, { ...(base ? { base } : {}), ...(body != null ? { body } : {}) }),
     approve: (f, number) => request(f, 'POST', `/repos/${f.repo}/pulls/${number}/reviews`, { event: 'APPROVE' }),
-    merge: (f, number, method) => request(f, 'PUT', `/repos/${f.repo}/pulls/${number}/merge`, { merge_method: method || 'merge' }),
+    merge: (f, number, method, sha) => request(f, 'PUT', `/repos/${f.repo}/pulls/${number}/merge`, { merge_method: method || 'merge', sha }),
     whoami: (f) => request(f, 'GET', '/user').then((u) => u.login),
   },
   gitlab: {
     async list(f) {
       const mrs = await request(f, 'GET', `${project(f)}/merge_requests?state=all&per_page=100&order_by=updated_at`);
-      return mrs.map((m) => ({
-        number: m.iid,
-        ref: `!${m.iid}`,
-        url: m.web_url,
-        title: m.title,
-        body: m.description || '',
-        state: m.state === 'merged' ? 'merged' : m.state === 'opened' ? (m.draft || m.work_in_progress ? 'draft' : 'open') : 'closed',
-        head: m.source_branch,
-        base: m.target_branch,
-        sha: m.sha,
-        author: m.author?.username || m.author?.name || null,
-        updated: m.updated_at || null,
-      }));
+      return mrs.map(gitlabPr);
     },
     async details(f, pr) {
       const [mr, approvals] = await Promise.all([
@@ -277,8 +312,8 @@ const providers = {
     }).then((m) => ({ number: m.iid, ref: `!${m.iid}`, url: m.web_url })),
     update: (f, number, { base, body }) => request(f, 'PUT', `${project(f)}/merge_requests/${number}`, { ...(base ? { target_branch: base } : {}), ...(body != null ? { description: body } : {}) }),
     approve: (f, number) => request(f, 'POST', `${project(f)}/merge_requests/${number}/approve`),
-    merge: (f, number, method) => request(f, 'PUT', `${project(f)}/merge_requests/${number}/merge`, {
-      squash: method === 'squash',
+    merge: (f, number, method, sha) => request(f, 'PUT', `${project(f)}/merge_requests/${number}/merge`, {
+      squash: method === 'squash', sha,
     }),
     whoami: (f) => request(f, 'GET', '/user').then((u) => u.username),
 
@@ -310,22 +345,7 @@ const providers = {
   azure: {
     async list(f) {
       const r = await request(f, 'GET', az(f, '/pullrequests?searchCriteria.status=all&$top=200'));
-      const strip = (ref) => String(ref || '').replace(/^refs\/heads\//, '');
-      return (r?.value || []).map((p) => ({
-        number: p.pullRequestId,
-        ref: `!${p.pullRequestId}`,
-        url: `${f.webUrl}/pullrequest/${p.pullRequestId}`,
-        title: p.title,
-        body: p.description || '',
-        state: p.status === 'completed' ? 'merged' : p.status === 'abandoned' ? 'closed' : p.isDraft ? 'draft' : 'open',
-        head: strip(p.sourceRefName),
-        base: strip(p.targetRefName),
-        sha: p.lastMergeSourceCommit?.commitId || null,
-        author: p.createdBy?.displayName || p.createdBy?.uniqueName || null,
-        updated: p.creationDate || null,
-        projectId: p.repository?.project?.id || null,
-        votes: (p.reviewers || []).map((x) => x.vote),
-      }));
+      return (r?.value || []).map((p) => azurePr(f, p));
     },
     async details(f, pr) {
       const artifact = enc(`vstfs:///CodeReview/CodeReviewId/${pr.projectId}/${pr.number}`);
@@ -355,7 +375,7 @@ const providers = {
       if (!id) throw new Error('Could not determine your Azure DevOps identity');
       return request(f, 'PUT', az(f, `/pullRequests/${number}/reviewers/${enc(id)}`), { vote: 10 });
     },
-    merge: (f, number) => request(f, 'PATCH', az(f, `/pullRequests/${number}`), { status: 'completed' }),
+    merge: (f, number, _method, sha) => request(f, 'PATCH', az(f, `/pullRequests/${number}`), { status: 'completed', lastMergeSourceCommit: { commitId: sha } }),
     whoami: (f) => request(f, 'GET', '/_apis/connectionData?api-version=7.1-preview').then((d) => d?.authenticatedUser?.providerDisplayName || d?.authenticatedUser?.customDisplayName || 'unknown user'),
 
     async threads(f, pr) {
@@ -396,6 +416,14 @@ const GH_THREADS = `query($owner:String!,$name:String!,$number:Int!){repository(
     comments(first:100){nodes{databaseId body author{login} createdAt url}}}}}}}`;
 
 Object.assign(providers.github, {
+  async inbox(f) {
+    const q = enc(`repo:${f.repo} is:pr is:open review-requested:@me`);
+    const result = await request(f, 'GET', `/search/issues?q=${q}&per_page=100&sort=updated&order=desc`);
+    return {
+      prs: (result.items || []).map((p) => ({ number: p.number, ref: `#${p.number}`, title: p.title, url: p.html_url, author: p.user?.login || null, updated: p.updated_at || null })),
+      truncated: result.total_count > (result.items || []).length || !!result.incomplete_results,
+    };
+  },
   async threads(f, pr) {
     const [owner, name] = f.repo.split('/');
     const [data, issueComments] = await Promise.all([
@@ -434,6 +462,195 @@ Object.assign(providers.github, {
     : request(f, 'POST', `/repos/${f.repo}/pulls/${pr.number}/comments/${t.firstComment}/replies`, { body })),
   resolve: (f, _pr, t, resolved) => graphql(f, `mutation($id:ID!){${resolved ? 'resolveReviewThread' : 'unresolveReviewThread'}(input:{threadId:$id}){thread{isResolved}}}`, { id: t.id }),
   comment: (f, pr, body) => request(f, 'POST', `/repos/${f.repo}/issues/${pr.number}/comments`, { body }),
+});
+
+async function statusRequests(entries) {
+  const results = await Promise.allSettled(entries.map(([, run]) => run()));
+  const data = {};
+  const warnings = [];
+  results.forEach((result, i) => {
+    const name = entries[i][0];
+    if (result.status === 'fulfilled') data[name] = result.value;
+    else warnings.push(`${name}: ${result.reason.message}`);
+  });
+  return { data, warnings };
+}
+
+Object.assign(providers.github, {
+  requestChanges: (f, pr, body) => request(f, 'POST', `/repos/${f.repo}/pulls/${pr.number}/reviews`, { event: 'REQUEST_CHANGES', body, commit_id: pr.sha }),
+  inline: (f, pr, p) => request(f, 'POST', `/repos/${f.repo}/pulls/${pr.number}/comments`, {
+    body: p.body, commit_id: pr.sha, path: p.path, line: p.line, side: p.side === 'old' ? 'LEFT' : 'RIGHT',
+  }),
+  async status(f, pr) {
+    const { data, warnings } = await statusRequests([
+      ['Pull request', () => request(f, 'GET', `/repos/${f.repo}/pulls/${pr.number}`)],
+      ['Check runs', () => request(f, 'GET', `/repos/${f.repo}/commits/${pr.sha}/check-runs?per_page=100`)],
+      ['Commit statuses', () => request(f, 'GET', `/repos/${f.repo}/commits/${pr.sha}/status?per_page=100`)],
+      ['Required checks', () => request(f, 'GET', `/repos/${f.repo}/branches/${enc(pr.base)}/protection/required_status_checks`)],
+    ]);
+    const required = data['Required checks'] ? new Set([
+      ...(data['Required checks'].contexts || []),
+      ...(data['Required checks'].checks || []).map((c) => c.context),
+    ]) : null;
+    const checks = [
+      ...(data['Check runs']?.check_runs || []).map((run) => ({
+        name: run.name, status: run.status === 'completed' ? run.conclusion : run.status,
+        url: run.html_url || run.details_url || null, required: required ? required.has(run.name) : null,
+      })),
+      ...(data['Commit statuses']?.statuses || []).map((status) => ({
+        name: status.context, status: status.state, url: status.target_url || null,
+        required: required ? required.has(status.context) : null,
+      })),
+    ];
+    const state = data['Pull request']?.mergeable_state;
+    const blockers = [];
+    if (data['Pull request']?.mergeable === false) blockers.push('The pull request has merge conflicts.');
+    if (state && !['clean', 'unstable'].includes(state)) blockers.push(`Merge status: ${state}.`);
+    return { checks, blockers, warnings };
+  },
+});
+
+Object.assign(providers.gitlab, {
+  async inbox(f) {
+    const user = await providers.gitlab.whoami(f);
+    const items = await request(f, 'GET', `${project(f)}/merge_requests?state=opened&scope=all&reviewer_username=${enc(user)}&per_page=100`);
+    const approvals = [];
+    for (let i = 0; i < items.length; i += 8) {
+      approvals.push(...await Promise.all(items.slice(i, i + 8).map((p) => request(f, 'GET', `${project(f)}/merge_requests/${p.iid}/approvals`))));
+    }
+    if (approvals.some((a) => typeof a?.user_has_approved !== 'boolean')) throw new Error('GitLab did not report whether you have approved each merge request.');
+    return {
+      prs: items.filter((_, i) => !approvals[i].user_has_approved).map((p) => ({ number: p.iid, ref: `!${p.iid}`, title: p.title, url: p.web_url, author: p.author?.username || null, updated: p.updated_at || null })),
+      truncated: items.length === 100,
+    };
+  },
+  async requestChanges(f, pr, body) {
+    if (!/\/api\/v4$/.test(f.apiUrl)) throw new Error('GitLab request changes requires an API URL ending in /api/v4');
+    await providers.gitlab.comment(f, pr, body);
+    try {
+      const result = await request(f, 'POST', f.apiUrl.replace(/\/api\/v4$/, '/api/graphql'), {
+        query: 'mutation($path:ID!,$iid:String!){mergeRequestRequestChanges(input:{projectPath:$path,iid:$iid}){errors}}',
+        variables: { path: f.repo, iid: String(pr.number) },
+      });
+      const errors = [...(result?.errors || []).map((e) => e.message), ...(result?.data?.mergeRequestRequestChanges?.errors || [])];
+      if (errors.length || !result?.data?.mergeRequestRequestChanges) throw new Error(errors.join('; ') || 'No mutation result');
+    } catch (err) {
+      throw new Error(`Comment posted, but requesting changes failed: ${err.message}`);
+    }
+  },
+  async inline(f, pr, p) {
+    const mr = await request(f, 'GET', `${project(f)}/merge_requests/${pr.number}`);
+    const refs = mr?.diff_refs;
+    if (!refs?.base_sha || !refs?.start_sha || refs.head_sha !== pr.sha || refs.start_sha !== p.baseSha) throw new Error('The merge request diff has changed or is not ready. Reload and try again.');
+    return request(f, 'POST', `${project(f)}/merge_requests/${pr.number}/discussions`, {
+      body: p.body,
+      position: {
+        position_type: 'text', base_sha: refs.base_sha, start_sha: refs.start_sha, head_sha: refs.head_sha,
+        old_path: p.oldPath, new_path: p.path,
+        ...(p.oldLine ? { old_line: p.oldLine } : {}), ...(p.newLine ? { new_line: p.newLine } : {}),
+      },
+    });
+  },
+  async status(f, pr) {
+    const { data, warnings } = await statusRequests([
+      ['Merge request', () => request(f, 'GET', `${project(f)}/merge_requests/${pr.number}`)],
+      ['Approvals', () => request(f, 'GET', `${project(f)}/merge_requests/${pr.number}/approvals`)],
+    ]);
+    const mr = data['Merge request'];
+    const checks = [];
+    if (mr?.head_pipeline?.id) {
+      const pipelineProject = mr.head_pipeline.project_id || f.repo;
+      try {
+        const jobs = await request(f, 'GET', `/projects/${enc(pipelineProject)}/pipelines/${mr.head_pipeline.id}/jobs?per_page=100`);
+        checks.push(...jobs.map((j) => ({ name: j.name, status: j.status, url: j.web_url || null, required: j.allow_failure == null ? null : !j.allow_failure })));
+      } catch (err) {
+        warnings.push(`Pipeline jobs: ${err.message}`);
+      }
+    } else if (mr?.head_pipeline) {
+      checks.push({ name: 'Pipeline', status: mr.head_pipeline.status, url: mr.head_pipeline.web_url || null, required: null });
+    }
+    const blockers = [];
+    if (mr?.detailed_merge_status && mr.detailed_merge_status !== 'mergeable') blockers.push(`Merge status: ${mr.detailed_merge_status}.`);
+    if (data.Approvals?.approvals_left > 0) blockers.push(`${data.Approvals.approvals_left} required approval(s) remaining.`);
+    return { checks, blockers, warnings };
+  },
+});
+
+Object.assign(providers.azure, {
+  async inbox(f) {
+    const identity = await request(f, 'GET', '/_apis/connectionData?api-version=7.1-preview');
+    const id = identity?.authenticatedUser?.id;
+    if (!id) throw new Error('Could not determine your Azure DevOps identity');
+    const result = await request(f, 'GET', az(f, `/pullrequests?searchCriteria.status=active&searchCriteria.reviewerId=${enc(id)}&$top=200`));
+    const items = result?.value || [];
+    return {
+      prs: items.filter((p) => (p.reviewers || []).some((r) => String(r.id).toLowerCase() === String(id).toLowerCase() && r.vote === 0)).map((p) => ({
+        number: p.pullRequestId, ref: `!${p.pullRequestId}`, title: p.title,
+        url: `${f.webUrl}/pullrequest/${p.pullRequestId}`, author: p.createdBy?.displayName || null, updated: p.creationDate || null,
+      })),
+      truncated: items.length === 200,
+    };
+  },
+  async requestChanges(f, pr, body) {
+    const identity = await request(f, 'GET', '/_apis/connectionData?api-version=7.1-preview');
+    const id = identity?.authenticatedUser?.id;
+    if (!id) throw new Error('Could not determine your Azure DevOps identity');
+    await providers.azure.comment(f, pr, body);
+    try {
+      await request(f, 'PUT', az(f, `/pullRequests/${pr.number}/reviewers/${enc(id)}`), { vote: -5 });
+    } catch (err) {
+      throw new Error(`Comment posted, but requesting changes failed: ${err.message}`);
+    }
+  },
+  inline: (f, pr, p) => {
+    const side = p.side === 'old' ? 'left' : 'right';
+    const point = { line: p.line, offset: 1 };
+    return request(f, 'POST', az(f, `/pullRequests/${pr.number}/threads`), {
+      comments: [{ parentCommentId: 0, content: p.body, commentType: 1 }],
+      status: 'active',
+      threadContext: { filePath: `/${p.side === 'old' ? p.oldPath : p.path}`, [`${side}FileStart`]: point, [`${side}FileEnd`]: point },
+    });
+  },
+  async status(f, pr) {
+    const artifact = enc(`vstfs:///CodeReview/CodeReviewId/${pr.projectId}/${pr.number}`);
+    const entries = [
+      ['Pull request', () => request(f, 'GET', az(f, `/pullRequests/${pr.number}`))],
+      ['Statuses', () => request(f, 'GET', az(f, `/pullRequests/${pr.number}/statuses`))],
+    ];
+    if (pr.projectId) entries.push(['Policies', () => request(f, 'GET', `/${enc(f.project)}/_apis/policy/evaluations?artifactId=${artifact}&api-version=7.1-preview.1`)]);
+    const { data, warnings } = await statusRequests(entries);
+    if (!pr.projectId) warnings.push('Policies: project ID is unavailable.');
+    const checks = [
+      ...(data.Policies?.value || []).map((p) => ({
+        name: p.configuration?.settings?.displayName || p.configuration?.type?.displayName || 'Policy',
+        status: p.status, url: p._links?.web?.href || null, required: p.configuration?.isBlocking ?? null,
+      })),
+      ...(data.Statuses?.value || []).map((s) => ({
+        name: [s.context?.genre, s.context?.name].filter(Boolean).join(' / ') || 'Status',
+        status: s.state, url: s.targetUrl || null, required: null,
+      })),
+    ];
+    const builds = [...new Set((data.Policies?.value || []).map((p) => Number(p.context?.buildId)).filter((id) => Number.isSafeInteger(id) && id > 0))];
+    if (builds.length > 10) warnings.push('Build jobs: only the first 10 builds are shown.');
+    const timelines = await statusRequests(builds.slice(0, 10).map((id) => [
+      `Build ${id} jobs`, () => request(f, 'GET', `/${enc(f.project)}/_apis/build/builds/${id}/timeline?api-version=7.1`),
+    ]));
+    warnings.push(...timelines.warnings);
+    for (const id of builds.slice(0, 10)) {
+      for (const record of timelines.data[`Build ${id} jobs`]?.records || []) {
+        if (!['job', 'task'].includes(String(record.type || '').toLowerCase())) continue;
+        checks.push({
+          name: `${id}: ${record.name}`, status: record.result || record.state,
+          url: `${f.apiUrl}/${enc(f.project)}/_build/results?buildId=${id}&view=logs`,
+          required: null, details: (record.issues || []).filter((issue) => issue.type === 'error').map((issue) => issue.message).filter(Boolean),
+        });
+      }
+    }
+    const blockers = checks.filter((c) => c.required && c.status !== 'approved').map((c) => `${c.name}: ${c.status}`);
+    const state = data['Pull request']?.mergeStatus;
+    if (state && state !== 'succeeded') blockers.push(`Merge status: ${state}.`);
+    return { checks, blockers, warnings };
+  },
 });
 
 // ----- helpers ------------------------------------------------------------------------------
@@ -519,7 +736,13 @@ async function prFor(cwd, p) {
   const prs = await providers[f.type].list(f);
   const word = f.type === 'gitlab' ? 'merge request' : 'pull request';
   if (p.number != null && p.number !== '') {
-    const pr = prs.find((x) => String(x.number) === String(p.number));
+    let pr = prs.find((x) => String(x.number) === String(p.number));
+    if (!pr && /^\d+$/.test(String(p.number))) {
+      const number = enc(String(p.number));
+      if (f.type === 'github') pr = githubPr(f, await request(f, 'GET', `/repos/${f.repo}/pulls/${number}`));
+      else if (f.type === 'gitlab') pr = gitlabPr(await request(f, 'GET', `${project(f)}/merge_requests/${number}`));
+      else if (f.type === 'azure') pr = azurePr(f, await request(f, 'GET', az(f, `/pullRequests/${number}`)));
+    }
     if (!pr) throw new Error(`${word[0].toUpperCase()}${word.slice(1)} ${p.number} was not found`);
     return { f, pr };
   }
@@ -557,6 +780,19 @@ async function ensureRemoteBranch(cwd, remote, name, sha) {
     cur = await refSha(cwd, ref);
   }
   return cur ? `${remote}/${name}` : null;
+}
+
+async function ensureForgePull(cwd, remote, pr, type) {
+  const ref = `refs/remotes/${remote}/gitstuff-pr/${pr.number}`;
+  let sha = await refSha(cwd, ref);
+  if (!sha || sha !== pr.sha) {
+    const source = type === 'github' ? `refs/pull/${pr.number}/head` : `refs/merge-requests/${pr.number}/head`;
+    const result = await git(cwd, ['fetch', '--quiet', '--no-tags', remote, `+${source}:${ref}`], { allowFail: true, timeout: 120000, env: { GIT_TERMINAL_PROMPT: '0' } });
+    if (result.code !== 0) throw new Error(`Could not fetch ${pr.ref} from ${remote}: ${result.stderr.trim()}`);
+    sha = await refSha(cwd, ref);
+  }
+  if (!sha || sha !== pr.sha) throw new Error(`The fetched ${pr.ref} does not match the current pull request head. Reload and try again.`);
+  return ref;
 }
 
 /** Branches on `remote` (names without the remote prefix), and its default branch if known. */
@@ -609,6 +845,21 @@ export const forgeMethods = {
     if (f.error) throw new Error(f.error);
     const user = await providers[f.type].whoami(f);
     return { user, ...publicInfo(f) };
+  },
+
+  async forgeDiagnostics(cwd) {
+    const f = await detectForge(cwd);
+    if (f.error) throw new Error(f.error);
+    const url = new URL(f.apiUrl);
+    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Unsupported API URL protocol');
+    const proxyConfigured = ['HTTPS_PROXY', 'HTTP_PROXY', 'ALL_PROXY', 'https_proxy', 'http_proxy', 'all_proxy'].some((key) => !!process.env[key]);
+    const possibleVpn = Object.keys(os.networkInterfaces()).some((name) => /vpn|wireguard|tailscale|tunnel|tun\d|tap/i.test(name));
+    try {
+      const response = await fetch(url.origin, { redirect: 'manual', signal: AbortSignal.timeout(15000) });
+      return { reachable: true, status: response.status, proxyConfigured, possibleVpn };
+    } catch (err) {
+      return { reachable: false, ...networkFailure(err), proxyConfigured, possibleVpn };
+    }
   },
 
   /** PRs for every stacked branch (and stack roots). Returns { forge, prs } and never throws for config problems. */
@@ -679,13 +930,18 @@ export const forgeMethods = {
   async prThreads(cwd, p) {
     const { f, pr } = await prFor(cwd, p);
     const [threads, locals] = await Promise.all([providers[f.type].threads(f, pr), localBranchesFor(cwd, f.remote)]);
-    const local = p.branch && p.number == null ? safeRef(p.branch, 'branch') : locals[pr.head] || null;
+    const local = pr.fork ? null : p.branch && p.number == null ? safeRef(p.branch, 'branch') : locals[pr.head] || null;
     const localSha = local ? await refSha(cwd, `refs/heads/${local}`) : null;
-    const remoteHead = await ensureRemoteBranch(cwd, f.remote, pr.head, local ? null : pr.sha);
+    const remoteHead = pr.fork ? await ensureForgePull(cwd, f.remote, pr, f.type) : await ensureRemoteBranch(cwd, f.remote, pr.head, local ? null : pr.sha);
     const diffHead = localSha ? local : remoteHead;
     if (!diffHead) throw new Error(`Could not get the branch ${pr.head} from ${f.remote}. Fetch it and try again.`);
-    const diffBase = (await ensureRemoteBranch(cwd, f.remote, pr.base, null)) || pr.base;
+    if (f.type === 'gitlab' && !pr.baseSha) {
+      const mr = await request(f, 'GET', `${project(f)}/merge_requests/${pr.number}`);
+      pr.baseSha = mr?.diff_refs?.start_sha || null;
+    }
+    const diffBase = (await ensureRemoteBranch(cwd, f.remote, pr.base, pr.baseSha)) || pr.base;
     const headSha = await refSha(cwd, diffHead);
+    const baseSha = await refSha(cwd, diffBase);
     const { body, votes, projectId, ...prInfo } = pr;
     return {
       forge: publicInfo(f),
@@ -695,8 +951,46 @@ export const forgeMethods = {
       localSha,
       diffBase,
       diffHead,
+      diffHeadSha: headSha,
+      baseMatches: !!pr.baseSha && pr.baseSha === baseSha,
       headMatches: !pr.sha || !headSha || pr.sha === headSha,
     };
+  },
+
+  async prStatus(cwd, p) {
+    const { f, pr } = await prFor(cwd, p);
+    if (!pr.sha) throw new Error('The pull request head commit is unavailable');
+    return { ...(await providers[f.type].status(f, pr)), sha: pr.sha, state: pr.state };
+  },
+
+  async prInbox(cwd) {
+    const f = await connectedForge(cwd);
+    return { forge: publicInfo(f), ...(await providers[f.type].inbox(f)) };
+  },
+
+  async prRequestChanges(cwd, p) {
+    const body = String(p.body || '').trim();
+    if (!body) throw new Error('Explain what needs to change');
+    const { f, pr } = await prFor(cwd, p);
+    if (pr.state !== 'open') throw new Error('Only open pull requests can receive a change request');
+    if (!pr.sha || pr.sha !== p.sha) throw new Error('The pull request changed. Reload before submitting your review.');
+    await providers[f.type].requestChanges(f, pr, body);
+    return true;
+  },
+
+  async prInlineComment(cwd, p) {
+    const body = String(p.body || '').trim();
+    if (!body) throw new Error('Write a comment first');
+    if (typeof p.path !== 'string' || !p.path || typeof p.oldPath !== 'string' || !p.oldPath) throw new Error('Missing file path');
+    if (!['old', 'new'].includes(p.side) || !Number.isSafeInteger(p.line) || p.line < 1) throw new Error('Invalid diff line');
+    for (const n of [p.oldLine, p.newLine]) if (n != null && (!Number.isSafeInteger(n) || n < 1)) throw new Error('Invalid diff line');
+    if ((p.side === 'old' ? p.oldLine : p.newLine) !== p.line) throw new Error('Diff line and side do not match');
+    const { f, pr } = await prFor(cwd, p);
+    if (!['open', 'draft'].includes(pr.state)) throw new Error('Only open pull requests can be commented on');
+    if (!pr.sha || pr.sha !== p.sha) throw new Error('The pull request changed. Reload before commenting.');
+    if (!p.baseSha || (f.type !== 'gitlab' && (!pr.baseSha || pr.baseSha !== p.baseSha))) throw new Error('The target branch changed or is unavailable. Reload before commenting.');
+    await providers[f.type].inline(f, pr, { ...p, body });
+    return true;
   },
 
   /**
@@ -802,9 +1096,14 @@ export const forgeMethods = {
   async prMerge(cwd, p) {
     const { f, pr } = await prFor(cwd, p);
     if (!['open', 'draft'].includes(pr.state)) throw new Error('Only open pull requests can be completed');
+    if (!pr.sha) throw new Error('The pull request head commit is unavailable');
+    if (p.sha && p.sha !== pr.sha) throw new Error('The pull request has changed. Reload and review it before completing.');
     const method = ['merge', 'squash', 'rebase'].includes(p.method) ? p.method : 'merge';
-    await providers[f.type].merge(f, pr.number, method);
-    return { merged: true, ref: pr.ref };
+    const result = await providers[f.type].merge(f, pr.number, method, pr.sha);
+    if (f.type === 'github' && result?.merged !== true) throw new Error(result?.message || 'GitHub did not confirm the merge.');
+    if (f.type === 'azure' && result?.mergeFailureMessage) throw new Error(`Azure DevOps could not complete the pull request: ${result.mergeFailureMessage}`);
+    const merged = f.type === 'github' || (f.type === 'gitlab' ? result?.state === 'merged' : result?.status === 'completed' && result?.mergeStatus === 'succeeded');
+    return { merged, pending: !merged, ref: pr.ref };
   },
 
   /**

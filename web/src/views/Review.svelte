@@ -7,8 +7,10 @@
   import { navigate, replaceHash } from '../lib/router.svelte.js';
   import { splitPath, relTime, fmtDate } from '../lib/format.js';
   import { checkout } from '../lib/actions.js';
+  import { openRepo } from '../lib/session.js';
   import { forgeLabel } from '../lib/stacks.js';
-  import { confirmDialog, formDialog } from '../lib/ui.svelte.js';
+  import { reviewProgressKey, loadReviewProgress, saveReviewProgress } from '../lib/review-progress.js';
+  import { confirmDialog, formDialog, toast } from '../lib/ui.svelte.js';
   import SplitPane from '../components/SplitPane.svelte';
   import StatusIcon from '../components/StatusIcon.svelte';
   import DiffView from '../components/DiffView.svelte';
@@ -26,6 +28,10 @@
   let list = $state.raw(null); // prList result
   let listError = $state(null);
   let filter = $state('');
+  let showInbox = $state(false);
+  let inbox = $state.raw(null);
+  let inboxLoading = $state(false);
+  let inboxError = $state(null);
 
   // ----- the selected pull request -----
   let number = $state(params.number ?? null);
@@ -38,6 +44,10 @@
   let fileDiff = $state.raw(null);
   let ctl = $state(null);
   let newComment = $state('');
+  let ci = $state.raw(null);
+  let ciError = $state(null);
+  let reviewed = $state([]);
+  let progressKey = $state(null);
 
   const target = $derived(number != null ? { number } : null);
   const word = $derived(list?.forge?.type === 'gitlab' ? 'merge request' : 'pull request');
@@ -50,6 +60,36 @@
     } catch (err) {
       listError = err.message;
     }
+  }
+
+  async function loadInbox() {
+    if (inboxLoading) return;
+    inboxLoading = true;
+    inboxError = null;
+    inbox = [];
+    try {
+      const { recent } = await api('recentRepos', {}, { repo: null });
+      for (let i = 0; i < recent.length; i += 4) {
+        const batch = await Promise.all(recent.slice(i, i + 4).map(async (repo) => {
+          if (!repo.exists) return { repo, error: 'Repository folder no longer exists.' };
+          try {
+            return { repo, ...(await api('prInbox', {}, { repo: repo.path })) };
+          } catch (err) {
+            return { repo, error: err.message };
+          }
+        }));
+        inbox = [...inbox, ...batch];
+      }
+    } catch (err) {
+      inboxError = err.message;
+    } finally {
+      inboxLoading = false;
+    }
+  }
+
+  function toggleInbox() {
+    showInbox = !showInbox;
+    if (showInbox && !inbox) loadInbox();
   }
 
   const shown = $derived.by(() => {
@@ -69,6 +109,8 @@
     active = null;
     fileDiff = null;
     ctl = null;
+    ci = null;
+    ciError = null;
     hash();
     await load();
   }
@@ -93,9 +135,24 @@
       data = r;
       files = cmp.files;
       mergeBase = cmp.mergeBase;
+      const previousKey = progressKey;
+      progressKey = reviewProgressKey(app.repo, r, cmp.mergeBase);
+      if (progressKey !== previousKey) {
+        reviewed = [];
+        if (progressKey) {
+          try {
+            const saved = loadReviewProgress(localStorage, progressKey, cmp.files);
+            reviewed = saved.reviewed;
+            if (!active && saved.last) active = saved.last;
+          } catch (err) {
+            toast(`Could not restore review progress: ${err.message}`, 'error');
+          }
+        }
+      }
       if (!keepFile || (active && !cmp.files.some((f) => f.path === active))) active = null;
       hash();
       if (active) await showFile(active);
+      refreshStatus(my);
     } catch (err) {
       if (my === number) {
         error = err.message;
@@ -105,8 +162,24 @@
     loading = false;
   }
 
+  async function refreshStatus(n = number) {
+    try {
+      const result = await api('prStatus', { number: n });
+      if (n === number) {
+        ci = result;
+        ciError = null;
+      }
+    } catch (err) {
+      if (n === number) {
+        ci = null;
+        ciError = err.message;
+      }
+    }
+  }
+
   async function showFile(p) {
     active = p;
+    saveProgress();
     hash();
     fileDiff = null;
     ctl = null;
@@ -121,7 +194,22 @@
 
   function showGeneral() {
     active = null;
+    saveProgress();
     hash();
+  }
+
+  function saveProgress() {
+    if (!progressKey) return;
+    try {
+      saveReviewProgress(localStorage, progressKey, reviewed, active);
+    } catch (err) {
+      toast(`Could not save review progress: ${err.message}`, 'error');
+    }
+  }
+
+  function toggleReviewed(path) {
+    reviewed = reviewed.includes(path) ? reviewed.filter((p) => p !== path) : [...reviewed, path];
+    saveProgress();
   }
 
   const threads = $derived(data?.threads || []);
@@ -179,6 +267,41 @@
     };
   });
 
+  $effect(() => {
+    const root = ctl?.root;
+    const path = active;
+    const current = data;
+    const selected = number;
+    const file = files.find((f) => f.path === path);
+    if (!root || !path || !current?.pr.sha || !progressKey) return;
+    root.classList.add('review-commentable');
+    const onLine = async (event) => {
+      const cell = event.target.closest('td.ln');
+      const row = cell?.closest('tr.add, tr.del, tr.ctx');
+      if (!row || !root.contains(row)) return;
+      const cells = [...row.querySelectorAll('td.ln')];
+      const index = cells.indexOf(cell);
+      const line = Number(cell.textContent);
+      if (index < 0 || !Number.isSafeInteger(line) || line < 1) return;
+      const oldLine = Number(cells[0]?.textContent) || null;
+      const newLine = Number(cells[1]?.textContent) || null;
+      const values = await formDialog(`Comment on ${path}:${line}`, [
+        { name: 'body', label: 'Comment', type: 'textarea', rows: 4 },
+      ], { confirmLabel: 'Post comment', validate: (v) => v.body.trim() ? null : 'Write a comment first' });
+      if (!values || number !== selected) return;
+      const ok = await act('prInlineComment', {
+        number: selected, sha: current.pr.sha, baseSha: current.pr.baseSha, path, oldPath: file?.oldPath || path,
+        side: index === 0 ? 'old' : 'new', line, oldLine, newLine, body: values.body,
+      }, { success: 'Comment posted', refresh: false });
+      if (ok && number === selected) await load();
+    };
+    root.addEventListener('click', onLine);
+    return () => {
+      root.removeEventListener('click', onLine);
+      root.classList.remove('review-commentable');
+    };
+  });
+
   const unplaced = $derived(active ? (perFile[active] || []).filter((t) => !placed.has(t.id)) : []);
 
   async function comment() {
@@ -197,7 +320,44 @@
     }
   }
 
+  async function requestChanges() {
+    const pr = data.pr;
+    const selected = number;
+    const values = await formDialog(`Request changes on ${pr.ref}`, [
+      { name: 'body', label: 'What needs to change?', type: 'textarea', rows: 4 },
+    ], { confirmLabel: 'Request changes', validate: (v) => v.body.trim() ? null : 'Explain what needs to change' });
+    if (!values || number !== selected) return;
+    if (await act('prRequestChanges', { number: selected, sha: pr.sha, body: values.body }, { success: `Requested changes on ${pr.ref}`, refresh: false })) await load();
+  }
+
   async function merge() {
+    const pr = data.pr;
+    const selected = number;
+    let status;
+    let currentThreads;
+    try {
+      [status, currentThreads] = await Promise.all([api('prStatus', target), api('prThreads', target)]);
+    } catch (err) {
+      toast(`Could not check merge readiness: ${err.message}`, 'error');
+      return;
+    }
+    if (number !== selected) return;
+    if (!pr.sha || status.sha !== pr.sha || currentThreads.pr.sha !== pr.sha) {
+      toast('The pull request changed. Reload and review it before completing.', 'error');
+      await load();
+      return;
+    }
+    ci = status;
+    const openThreads = currentThreads.threads.filter((t) => t.resolvable && !t.resolved).length;
+    const concerning = status.checks.filter((c) => !['success', 'succeeded', 'approved', 'skipped', 'neutral'].includes(String(c.status || '').toLowerCase()));
+    const warnings = [
+      ...(status.state === 'draft' ? ['This is a draft.'] : []),
+      ...(openThreads ? [`${openThreads} unresolved conversation(s).`] : []),
+      ...status.blockers,
+      ...concerning.map((c) => `${c.name}: ${c.status || 'unknown'}.`),
+      ...status.warnings.map((w) => `Could not verify ${w}`),
+    ];
+    const intro = [`Complete ${pr.ref}: ${pr.head} → ${pr.base}.`, 'Based on the currently loaded conversations and checks; the hosting service enforces its policies.', ...(warnings.length ? ['Warnings:', ...warnings] : ['No reported blockers.'])].join('\n');
     let method = 'merge';
     if (data.forge.type === 'github') {
       const v = await formDialog(`Complete ${data.pr.ref}`, [
@@ -206,7 +366,7 @@
           { value: 'squash', label: 'Squash and merge' },
           { value: 'rebase', label: 'Rebase and merge' },
         ] },
-      ], { confirmLabel: 'Complete pull request', primary: true });
+      ], { confirmLabel: 'Complete pull request', intro });
       if (!v) return;
       method = v.method;
     } else if (data.forge.type === 'gitlab') {
@@ -215,12 +375,15 @@
           { value: 'merge', label: 'Merge normally' },
           { value: 'squash', label: 'Squash commits' },
         ] },
-      ], { confirmLabel: 'Complete merge request', primary: true });
+      ], { confirmLabel: 'Complete merge request', intro });
       if (!v) return;
       method = v.method;
-    } else if (!(await confirmDialog(`Complete ${data.pr.ref}?`, 'This completes the pull request on Azure DevOps.', { confirmLabel: 'Complete pull request', primary: true }))) return;
+    } else if (!(await confirmDialog(`Complete ${pr.ref}?`, intro, { confirmLabel: 'Complete pull request' }))) return;
 
-    if (await act('prMerge', { ...target, method }, { success: `Completed ${data.pr.ref}`, refresh: false })) {
+    if (number !== selected) return;
+    const result = await act('prMerge', { number: selected, method, sha: pr.sha }, { refresh: false });
+    if (result) {
+      toast(result.merged ? `Completed ${pr.ref}` : `Completion requested for ${pr.ref}; check its status on the host.`, result.merged ? 'success' : 'info');
       await back();
     }
   }
@@ -273,6 +436,7 @@
         <a class="link text-sm truncate" href={data.pr.url} target="_blank" rel="noopener" title="Open on {forgeLabel(data.forge)}">{data.pr.ref} {data.pr.title} ↗</a>
         <span class="badge badge-sm {unresolved ? 'badge-warning' : 'badge-success'} badge-soft whitespace-nowrap">{unresolved} unresolved</span>
         <button class="btn btn-sm" data-pr-approve onclick={approve}>Approve</button>
+        <button class="btn btn-sm" data-pr-request-changes disabled={data.pr.state !== 'open'} onclick={requestChanges}>Request changes</button>
         <button class="btn btn-sm btn-primary" data-pr-merge onclick={merge}>Complete</button>
       {/if}
     {:else}
@@ -283,10 +447,36 @@
     {#if number == null && list?.forge?.hasToken && !list.forge.error}
       <button class="btn btn-sm btn-primary" data-new-pr-button onclick={() => newPR()}>+ New {word}</button>
     {/if}
-    <button class="btn btn-ghost btn-sm btn-square" title="Reload" onclick={() => (number != null ? load() : loadList())}>⟳</button>
+    {#if number == null}<button class="btn btn-sm" onclick={toggleInbox}>{showInbox ? 'This repository' : 'Review inbox'}</button>{/if}
+    <button class="btn btn-ghost btn-sm btn-square" title="Reload" onclick={() => (number != null ? load() : showInbox ? loadInbox() : loadList())}>⟳</button>
   </div>
 
-  {#if number == null}
+  {#if number == null && showInbox}
+    <div class="pane-scroll p-3 flex flex-col gap-3 max-w-5xl">
+      <p class="text-sm opacity-70">Review requests from recently opened repositories. Refresh to check again.</p>
+      {#if inboxError}<ErrorBox message={inboxError} />{/if}
+      {#each inbox || [] as group (group.repo.path)}
+        <div class="rounded-box border border-base-300 p-3">
+          <div class="font-semibold">{group.repo.name}</div>
+          {#if group.error}
+            <div class="text-warning text-sm">{group.error}</div>
+          {:else}
+            {#each group.prs as pr (pr.number)}
+              <div class="flex flex-wrap gap-2 items-center py-1 text-sm">
+                <button class="link text-left" onclick={() => openRepo(group.repo.path, { view: 'review', params: { number: pr.number } })}>{pr.ref} {pr.title}</button>
+                {#if pr.author}<span class="opacity-60">· {pr.author}</span>{/if}
+                {#if /^https?:\/\//i.test(pr.url || '')}<a class="link opacity-70" href={pr.url} target="_blank" rel="noopener">Open on host ↗</a>{/if}
+              </div>
+            {:else}<div class="text-sm opacity-60">No pending review requests.</div>{/each}
+            {#if group.truncated}<div class="text-warning text-xs">More results may be available on the host.</div>{/if}
+          {/if}
+        </div>
+      {:else}
+        {#if !inboxLoading && !inboxError}<Empty text="No recent repositories" />{/if}
+      {/each}
+      {#if inboxLoading}<Spinner label="Checking recent repositories…" />{/if}
+    </div>
+  {:else if number == null}
     <!-- All open pull requests -->
     <div class="pane-scroll">
       {#if listError}
@@ -352,9 +542,11 @@
               {#if app.overview?.status.branch.head !== data.local}
                 <button class="btn btn-xs" title="Check out your local branch {data.local}" onclick={() => checkout(data.local)}>Check out {data.local}</button>
               {/if}
-            {:else}
+            {:else if !data.pr.fork}
               <button class="btn btn-xs" title="Create a local branch {data.pr.head} tracking {data.diffHead} and switch to it"
                 onclick={async () => (await act('checkoutRemote', { remoteBranch: data.diffHead, localName: data.pr.head }, { success: `Checked out ${data.pr.head}` })) && load()}>Check out locally</button>
+            {:else}
+              <span>Fork pull request</span>
             {/if}
           </div>
           <div class="lrow {active === null ? 'active' : ''}" role="button" tabindex="-1" onclick={showGeneral}>
@@ -362,7 +554,7 @@
             <span class="flex-1">Conversation & other comments</span>
             {#if general.length}<span class="badge badge-sm">{general.length}</span>{/if}
           </div>
-          <div class="section-head">Files changed ({files.length})</div>
+          <div class="section-head">Files changed ({files.length}){#if progressKey} · {files.filter((f) => reviewed.includes(f.path)).length} reviewed{/if}</div>
           {#each files as f (f.path)}
             {@const parts = splitPath(f.path)}
             {@const ts = perFile[f.path] || []}
@@ -370,6 +562,7 @@
             <div class="lrow {active === f.path ? 'active' : ''}" role="button" tabindex="-1" onclick={() => showFile(f.path)}>
               <StatusIcon s={f.status} />
               <span class="flex-1 min-w-0 truncate">{parts.name}<span class="file-dir"> {parts.dir}</span></span>
+              {#if reviewed.includes(f.path)}<span class="text-success" title="Reviewed">✓</span>{/if}
               {#if ts.length}<span class="badge badge-xs {open ? 'badge-warning' : 'badge-ghost'}" title="{open} unresolved of {ts.length}">💬 {ts.length}</span>{/if}
               <span class="text-xs"><span class="text-success">+{f.added ?? 0}</span> <span class="text-error">−{f.deleted ?? 0}</span></span>
             </div>
@@ -381,7 +574,13 @@
       {#snippet b()}
         <div class="pane-scroll">
           {#if active}
-            <div class="pane-toolbar"><b class="truncate">{active}</b></div>
+            <div class="pane-toolbar">
+              <b class="truncate">{active}</b><span class="flex-1"></span>
+              <button class="btn btn-xs" disabled={!progressKey} title={progressKey ? 'Saved locally for this exact diff' : 'Review progress requires the local diff to match the PR head'} onclick={() => toggleReviewed(active)}>
+                {reviewed.includes(active) ? 'Mark unreviewed' : 'Mark reviewed'}
+              </button>
+            </div>
+            <div class="px-3 py-1 text-xs opacity-60">{progressKey ? 'Click a line number to start a conversation.' : 'Line comments require the local diff to match the PR head.'}</div>
             {#if unplaced.length}
               <div class="p-2 flex flex-col gap-1 border-b border-base-300">
                 <div class="text-xs opacity-60">Comments on lines not shown in this diff (the code may have changed):</div>
@@ -397,6 +596,26 @@
             {/if}
           {:else}
             <div class="p-3 flex flex-col gap-2 max-w-3xl">
+              <details class="collapse collapse-arrow bg-base-200" open>
+                <summary class="collapse-title text-sm font-semibold">Checks and merge readiness</summary>
+                <div class="collapse-content text-sm flex flex-col gap-1">
+                  {#if ciError}
+                    <ErrorBox message={ciError} />
+                  {:else if !ci}
+                    <span class="opacity-60">Loading checks…</span>
+                  {:else}
+                    {#each ci.blockers as blocker}<div class="text-warning">{blocker}</div>{/each}
+                    {#each ci.warnings as warning}<div class="text-warning">Unavailable: {warning}</div>{/each}
+                    {#each ci.checks as check}
+                      <div>
+                        {#if /^https?:\/\//i.test(check.url || '')}<a class="link" href={check.url} target="_blank" rel="noopener">{check.name} ↗</a>{:else}{check.name}{/if}
+                        — {check.status || 'unknown'}{check.required === true ? ' (required)' : check.required === false ? ' (optional)' : ''}
+                        {#each check.details || [] as detail}<div class="text-error text-xs">{detail}</div>{/each}
+                      </div>
+                    {:else}<span class="opacity-60">No checks reported.</span>{/each}
+                  {/if}
+                </div>
+              </details>
               {#if data.pr.body?.trim()}
                 <details class="collapse collapse-arrow bg-base-200">
                   <summary class="collapse-title text-sm font-semibold">Description</summary>
@@ -413,7 +632,7 @@
                   onkeydown={(e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && comment()}></textarea>
                 <div><button class="btn btn-sm btn-primary" disabled={!newComment.trim()} onclick={comment}>Comment</button></div>
               </div>
-              <p class="text-xs opacity-60">Line comments appear inside each file's changes. To start a new line comment, use {forgeLabel(data.forge)}.</p>
+              <p class="text-xs opacity-60">Line comments appear inside each file's changes. Click a line number to start a conversation.</p>
             </div>
           {/if}
         </div>
