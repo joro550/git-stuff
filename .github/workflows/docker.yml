@@ -1,13 +1,15 @@
 # Test, build and publish the Docker image to Docker Hub.
 #
-# One-time setup (repository Settings -> Secrets and variables -> Actions):
+# One-time setup: repository Settings -> Environments -> "prod", or repository-level
+# Settings -> Secrets and variables -> Actions (both work; the environment wins if both are set):
 #   Variable  DOCKERHUB_USERNAME   your Docker Hub user or organisation
 #   Secret    DOCKERHUB_TOKEN      a Docker Hub access token with Read & Write scope
-#   Variable  DOCKERHUB_IMAGE      optional, defaults to <DOCKERHUB_USERNAME>/gitstuff
+#   Variable  DOCKERHUB_IMAGE      optional: "name" or "namespace/name"; defaults to gitstuff.
+#                                  A bare name is pushed under DOCKERHUB_USERNAME.
 #
 # Pushes:   main branch      -> :latest, :main, :sha-<short>
 #           tags v1.2.3      -> :1.2.3, :1.2, :1
-# Pull requests are built and smoke-tested but never pushed.
+# Pull requests are built and smoke-tested but never pushed (the publish job only runs for pushes).
 
 name: Docker
 
@@ -24,9 +26,6 @@ permissions:
 concurrency:
   group: docker-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-env:
-  IMAGE: ${{ vars.DOCKERHUB_IMAGE || (vars.DOCKERHUB_USERNAME && format('{0}/gitstuff', vars.DOCKERHUB_USERNAME)) || 'gitstuff' }}
 
 jobs:
   test:
@@ -55,31 +54,15 @@ jobs:
           fi
 
   docker:
-    name: Build, smoke test and push
+    name: Build and smoke test
     needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
 
-      - uses: docker/setup-qemu-action@v4
-
       - uses: docker/setup-buildx-action@v4
 
-      - name: Image tags
-        id: meta
-        uses: docker/metadata-action@v6
-        with:
-          images: ${{ env.IMAGE }}
-          tags: |
-            type=raw,value=latest,enable={{is_default_branch}}
-            type=ref,event=branch
-            type=ref,event=pr
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
-            type=sha
-
-      # Build for the runner's own platform first, load it into Docker and test it for real.
+      # Build for the runner's own platform, load it into Docker and test it for real.
       - name: Build image for testing
         uses: docker/build-push-action@v7
         with:
@@ -122,15 +105,63 @@ jobs:
         if: always()
         run: docker logs gitstuff-smoke || true
 
+  publish:
+    name: Push to Docker Hub
+    needs: docker
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    # Secrets and variables stored in an environment are only visible to jobs that name it.
+    # Repository-level secrets and variables are visible here too.
+    environment: prod
+    steps:
+      - name: Check configuration
+        id: config
+        env:
+          USERNAME: ${{ vars.DOCKERHUB_USERNAME }}
+          IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+          HAS_TOKEN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+        run: |
+          if [ -z "$USERNAME" ] || [ "$HAS_TOKEN" != "true" ]; then
+            echo "::error::DOCKERHUB_USERNAME (variable) and DOCKERHUB_TOKEN (secret) must be set in the 'prod' environment or at repository level."
+            exit 1
+          fi
+          IMAGE="${IMAGE:-gitstuff}"
+          # A bare name like "git-stuff" means Docker Hub's official "library" namespace, which
+          # nobody can push to ("insufficient_scope"): put it under the user's namespace.
+          case "$IMAGE" in
+            */*) ;;
+            *) IMAGE="$USERNAME/$IMAGE" ;;
+          esac
+          IMAGE=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')
+          echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          echo "Publishing to docker.io/$IMAGE"
+
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-qemu-action@v4
+
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.config.outputs.image }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}},enable=${{ !startsWith(github.ref, 'refs/tags/v0.') }}
+            type=sha
+
       - name: Log in to Docker Hub
-        if: github.event_name != 'pull_request' && vars.DOCKERHUB_USERNAME != ''
         uses: docker/login-action@v4
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build and push (amd64 + arm64)
-        if: github.event_name != 'pull_request' && vars.DOCKERHUB_USERNAME != ''
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -145,12 +176,11 @@ jobs:
           sbom: true
 
       - name: Summary
-        if: github.event_name != 'pull_request' && vars.DOCKERHUB_USERNAME != ''
         run: |
           {
             echo "### Pushed to Docker Hub"
             echo '```'
             echo "${{ steps.meta.outputs.tags }}"
             echo '```'
-            echo "Run it: \`docker run --rm -p 127.0.0.1:4567:4567 --user \"\$(id -u):\$(id -g)\" -v ~/code:/repos ${{ env.IMAGE }}\`"
+            echo "Run it: \`docker run --rm -p 127.0.0.1:4567:4567 --user \"\$(id -u):\$(id -g)\" -v ~/code:/repos ${{ steps.config.outputs.image }}\`"
           } >> "$GITHUB_STEP_SUMMARY"

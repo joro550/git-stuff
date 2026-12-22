@@ -54,12 +54,16 @@ metadata (branches, commits, staging) instantly. Edits from outside appear when 
 - tags like `v1.2.3` publish `:1.2.3`, `:1.2` and `:1`
 - pull requests are built and tested but not pushed
 
-One-time setup in the GitHub repository (Settings → Secrets and variables → Actions):
+One-time setup in the GitHub repository: Settings → Environments → `prod` (the push job uses this
+environment), or repository-level Settings → Secrets and variables → Actions. Either works.
 
 1. Create a Docker Hub access token with Read & Write scope (Docker Hub → Account settings → Personal access tokens).
 2. Add a **secret** `DOCKERHUB_TOKEN` with that token.
 3. Add a **variable** `DOCKERHUB_USERNAME` with your Docker Hub user or organisation name.
-4. Optional: **variable** `DOCKERHUB_IMAGE` to publish under another name (default `<username>/gitstuff`).
+4. Optional: **variable** `DOCKERHUB_IMAGE` to publish under another name, e.g. `git-stuff`
+   (published as `<username>/git-stuff`) or `my-org/git-stuff`. Default: `<username>/gitstuff`.
+
+If `prod` restricts which branches may deploy, allow `main` (and `v*` tags if you publish releases).
 
 The workflow also fails if `public/` wasn't rebuilt after frontend changes (`npm run build`).
 
