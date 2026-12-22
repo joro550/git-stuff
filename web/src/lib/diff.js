@@ -236,7 +236,10 @@ export function renderDiff(container, text, opts = {}) {
     }
     const table = document.createElement('table');
     table.className = 'diff-table';
-    let html = '';
+    const columns = mode === 'split'
+      ? '<col class="ln-col"><col><col class="ln-col"><col>'
+      : opts.singleColumn ? '<col class="ln-col"><col>' : '<col class="ln-col"><col class="ln-col"><col>';
+    let html = `<colgroup>${columns}</colgroup>`;
     file.hunks.forEach((hunk, hi) => {
       const span = mode === 'split' ? 4 : opts.singleColumn ? 2 : 3;
       if (!opts.hideHunkHeaders) {

@@ -10,6 +10,7 @@ import { repoMethods as m } from '../src/repo.js';
 globalThis.document ??= { addEventListener() {} };
 globalThis.window ??= { addEventListener() {} };
 const { parseDiff, buildPatch } = await import('../public/js/diff.js');
+const { renderDiff } = await import('../web/src/lib/diff.js');
 
 let dir;
 const write = (c) => fs.writeFileSync(path.join(dir, 'f.txt'), c);
@@ -41,6 +42,34 @@ test('parseDiff handles lines that look like headers inside hunks', () => {
   assert.equal(files[0].hunks[0].lines.length, 3);
   assert.equal(files[0].hunks[0].lines[0].t, '-');
   assert.equal(files[0].hunks[0].lines[0].text, '-- not a header');
+});
+
+test('diff tables specify line-number columns before spanning hunk headers', () => {
+  const savedDocument = globalThis.document;
+  const savedNode = globalThis.Node;
+  class Element {
+    constructor() { this.children = []; this.innerHTML = ''; }
+    append(...children) { this.children.push(...children); }
+    addEventListener() {}
+  }
+  globalThis.Node = Element;
+  globalThis.document = { createElement: () => new Element() };
+  try {
+    const diff = 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n';
+    for (const [opts, columns] of [
+      [{}, '<col class="ln-col"><col class="ln-col"><col>'],
+      [{ singleColumn: true }, '<col class="ln-col"><col>'],
+      [{ mode: 'split' }, '<col class="ln-col"><col><col class="ln-col"><col>'],
+    ]) {
+      const container = new Element();
+      const { root } = renderDiff(container, diff, opts);
+      const table = root.children[0].children[0];
+      assert.ok(table.innerHTML.startsWith(`<colgroup>${columns}</colgroup><tr class="hunk-row"`));
+    }
+  } finally {
+    globalThis.document = savedDocument;
+    globalThis.Node = savedNode;
+  }
 });
 
 test('stage selected lines only (forward patch)', async () => {
