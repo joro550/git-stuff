@@ -4,6 +4,7 @@ import { app, emit } from './state.svelte.js';
 import { modal, formDialog, confirmDialog, toast, copyText } from './ui.svelte.js';
 import RebaseEditor from '../components/RebaseEditor.svelte';
 import FolderBrowser from '../components/FolderBrowser.svelte';
+import ConflictPreview from '../components/ConflictPreview.svelte';
 
 export function refNames({ remotes = true, tags = true } = {}) {
   return app.refs.filter((r) => (remotes || r.type !== 'remote') && (tags || r.type !== 'tag')).map((r) => r.name);
@@ -94,7 +95,7 @@ export async function mergeInto(ref) {
       ],
     },
     { name: 'message', label: 'Merge commit message (optional)', type: 'textarea', rows: 2 },
-  ], { confirmLabel: 'Merge' });
+  ], { confirmLabel: 'Merge', below: { component: ConflictPreview, props: { method: 'predictMerge', params: { ref }, what: 'The merge' } } });
   if (!v) return;
   return act('merge', {
     ref,
@@ -110,7 +111,11 @@ export async function rebaseOnto(onto) {
   const v = await formDialog(`Rebase ${branch} onto ${onto}`, [
     { name: 'autostash', label: 'Auto-stash local changes', type: 'checkbox', value: true },
     { name: 'interactive', label: 'Interactive (choose pick / squash / reword / drop / reorder)', type: 'checkbox' },
-  ], { confirmLabel: 'Rebase', intro: `Replays the commits of ${branch} that are not in ${onto} on top of ${onto}.` });
+  ], {
+    confirmLabel: 'Rebase',
+    intro: `Replays the commits of ${branch} that are not in ${onto} on top of ${onto}.`,
+    below: { component: ConflictPreview, props: { method: 'predictRebase', params: { onto }, what: 'The rebase' } },
+  });
   if (!v) return;
   if (v.interactive) return interactiveRebase(onto, { autostash: v.autostash });
   return act('rebase', { onto, autostash: v.autostash }, { success: `Rebased ${branch} onto ${onto}` });

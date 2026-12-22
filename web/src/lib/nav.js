@@ -14,9 +14,11 @@ export const NAV = [
     ['stashes', 'Stashes', '⊟', 'Shelved changes'],
     ['tags', 'Tags', '⚑', 'Release tags'],
     ['remotes', 'Remotes', '☁', 'Remote repositories'],
+    ['modules', 'Submodules & LFS', '▣', 'Nested repositories and large files'],
   ] },
   { group: 'Tools', items: [
     ['compare', 'Compare', '⇄', 'Diff two branches / commits'],
+    ['review', 'Review', '💬', 'Pull request comments: reply and resolve'],
     ['reflog', 'Reflog', '↺', 'Recover lost commits'],
     ['bisect', 'Bisect', '⌇', 'Find the commit that introduced a bug'],
     ['insights', 'Insights', '▦', 'Contributors, activity, hotspots'],

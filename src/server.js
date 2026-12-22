@@ -10,8 +10,10 @@ import { withUndo } from './undo.js';
 import { serveEvents } from './watch.js';
 import { forgeAppMethods } from './forge.js';
 import { dashboardAppMethods } from './dashboard.js';
+import { lfsPointer, lfsSmudge } from './modules.js';
+import { notifyAppMethods, serveNotifications } from './notify.js';
 
-const APP_METHODS = { ...appMethods, ...forgeAppMethods, ...dashboardAppMethods };
+const APP_METHODS = { ...appMethods, ...forgeAppMethods, ...dashboardAppMethods, ...notifyAppMethods };
 
 const PUBLIC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -121,6 +123,7 @@ export function createServer({
 
         if (req.method === 'GET' && url.pathname === '/api/blob') return serveBlob(url, res);
         if (req.method === 'GET' && url.pathname === '/api/events') return serveEvents(req, res, await resolveRepo(url.searchParams.get('repo')));
+        if (req.method === 'GET' && url.pathname === '/api/notifications/stream') return serveNotifications(req, res);
         if (req.method !== 'POST') return send(res, 405, JSON.stringify({ ok: false, error: 'Method not allowed' }));
 
         const method = url.pathname.slice(5);
@@ -162,6 +165,8 @@ export function createServer({
     } else {
       buf = (await git(cwd, ['cat-file', '-p', `${rev}:${file}`], { buffer: true })).stdout;
     }
+    // Git LFS: serve the real file, not the small pointer stored in git.
+    if (lfsPointer(buf)) buf = (await lfsSmudge(cwd, file, buf)) || buf;
     const type = MIME[path.extname(file).toLowerCase()];
     // Only serve inert image types inline; everything else as plain bytes.
     const safe = type && type.startsWith('image/') && type !== 'image/svg+xml' ? type : 'application/octet-stream';

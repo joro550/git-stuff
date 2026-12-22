@@ -23,16 +23,16 @@ const key = (branch, v) => `branch.${branch}.${v}`;
 
 // ----- small git helpers ------------------------------------------------------
 
-async function revParse(cwd, ref) {
+export async function revParse(cwd, ref) {
   const r = await git(cwd, ['rev-parse', '--verify', '-q', `${ref}^{commit}`], { allowFail: true });
   return r.code === 0 ? r.stdout.trim() : null;
 }
 
-async function isAncestor(cwd, a, b) {
+export async function isAncestor(cwd, a, b) {
   return (await git(cwd, ['merge-base', '--is-ancestor', a, b], { allowFail: true })).code === 0;
 }
 
-async function mergeBase(cwd, a, b) {
+export async function mergeBase(cwd, a, b) {
   const r = await git(cwd, ['merge-base', a, b], { allowFail: true });
   return r.code === 0 ? r.stdout.trim() : null;
 }
@@ -73,7 +73,7 @@ async function opInProgress(where) {
 }
 
 /** Map of branch name -> worktree path, for branches checked out in any worktree. */
-async function worktreeMap(cwd) {
+export async function worktreeMap(cwd) {
   const map = {};
   for (const w of parseWorktrees(await gitOut(cwd, ['worktree', 'list', '--porcelain']))) {
     if (w.branch && !w.prunable) map[w.branch] = path.resolve(w.path);
@@ -107,7 +107,7 @@ export function childrenOf(parents, name) {
 }
 
 /** `name` and every branch stacked (directly or indirectly) on top of it, parents before children. */
-function descendants(parents, name) {
+export function descendants(parents, name) {
   const out = [];
   const seen = new Set([name]);
   const walk = (n) => {
@@ -122,7 +122,7 @@ function descendants(parents, name) {
   return out;
 }
 
-function rootOf(parents, name) {
+export function rootOf(parents, name) {
   const seen = new Set();
   let cur = name;
   while (parents[cur] && !seen.has(cur)) {
@@ -151,7 +151,7 @@ export async function effectiveBase(cwd, branch, parent, stored) {
  * tip. The second part matters after a parent is removed with "drop its commits": the branch still
  * contains the parent's tip, but also commits that must be dropped.
  */
-async function inSync(cwd, branchRef, parentTip, base) {
+export async function inSync(cwd, branchRef, parentTip, base) {
   if (!(await isAncestor(cwd, parentTip, branchRef))) return false;
   return !base || base === parentTip || (await isAncestor(cwd, base, parentTip));
 }

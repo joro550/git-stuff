@@ -63,10 +63,11 @@ export async function confirmDialog(title, message, { danger = false, confirmLab
 }
 
 /** Returns an object of field values, or null when cancelled. */
-export async function formDialog(title, fields, { confirmLabel = 'OK', danger = false, wide = false, intro, validate } = {}) {
+export async function formDialog(title, fields, { confirmLabel = 'OK', danger = false, wide = false, intro, validate, below } = {}) {
   const r = await modal({
     title,
     intro,
+    below,
     fields,
     wide,
     validate,

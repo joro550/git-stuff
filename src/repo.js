@@ -8,6 +8,9 @@ import { stackMethods, stackOverview, readStackConfig, setParent, reparentChildr
 import { undoMethods, undoPeek } from './undo.js';
 import { bisectMethods } from './bisect.js';
 import { forgeMethods } from './forge.js';
+import { absorbMethods } from './absorb.js';
+import { predictMethods } from './predict.js';
+import { moduleMethods, lfsPointer } from './modules.js';
 import {
   FS, LOG_FORMAT, parseLog, parseStatus, parseBranches, BRANCH_FIELDS,
   parseWorktrees, parseBlame, parseNameStatusZ, parseNumstatZ, parseLsTree, parseRemotes,
@@ -135,6 +138,8 @@ async function showBlob(cwd, rev, file) {
 
 function blobResult(buf) {
   if (buf == null) return { missing: true };
+  const lfs = lfsPointer(buf);
+  if (lfs) return { lfs, size: lfs.size };
   if (isBinary(buf)) return { binary: true, size: buf.length };
   if (buf.length > MAX_TEXT) return { tooLarge: true, size: buf.length };
   return { content: buf.toString('utf8'), size: buf.length };
@@ -256,6 +261,12 @@ export const repoMethods = {
     if (p.kind === 'conflicted') {
       const buf = await fsp.readFile(path.join(cwd, file)).catch(() => null);
       return { conflicted: true, ...blobResult(buf) };
+    }
+    if (bool(p.submodule)) {
+      // A submodule shows up as one "file" whose diff is just commit ids: summarise its commits instead.
+      const sum = await gitOut(cwd, ['diff', ...(p.kind === 'staged' ? ['--cached'] : []), '--submodule=log', '--', file]);
+      const st = await git(path.join(cwd, file), ['status', '--porcelain'], { allowFail: true });
+      return { submodule: { path: file, abs: path.join(cwd, file), summary: sum, dirty: st.code === 0 ? st.stdout.split('\n').filter(Boolean).length : null } };
     }
     const args = ['diff', '--no-ext-diff', ...wsArgs(p), '-M'];
     if (p.kind === 'staged') args.push('--cached');
@@ -1251,5 +1262,8 @@ export const repoMethods = {
   ...undoMethods,
   ...bisectMethods,
   ...forgeMethods,
+  ...absorbMethods,
+  ...predictMethods,
+  ...moduleMethods,
 };
 

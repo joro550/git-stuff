@@ -2,6 +2,7 @@
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { createServer } from '../src/server.js';
+import { startNotifier } from '../src/notify.js';
 
 function usage() {
   console.log(`gitstuff - a local web UI for git
@@ -97,6 +98,7 @@ if (!/^(127\.0\.0\.1|localhost|::1)$/.test(host) && !auth) {
 }
 console.log('Press Ctrl+C to stop.');
 if (open) openBrowser(url);
+startNotifier();
 
 // Shut down cleanly when stopped (e.g. `docker stop` sends SIGTERM).
 for (const sig of ['SIGTERM', 'SIGINT']) {

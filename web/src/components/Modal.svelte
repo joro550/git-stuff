@@ -62,6 +62,10 @@
       {#if d.list?.length}
         <ul class="list-disc pl-5 max-h-56 overflow-auto font-mono text-xs">{#each d.list as item (item)}<li>{item}</li>{/each}</ul>
       {/if}
+      {#if d.below}
+        {@const B = d.below.component}
+        <B {...d.below.props} />
+      {/if}
       {#if d.details}<pre class="bg-base-200 rounded-box p-3 whitespace-pre-wrap max-h-60 overflow-auto">{d.details}</pre>{/if}
       {#if d.output != null}
         <pre class="bg-base-200 rounded-box p-3 whitespace-pre-wrap break-words max-h-[60vh] overflow-auto">{@html linkify(d.output)}</pre>

@@ -54,6 +54,28 @@ export function linkify(text) {
   return esc(text).replace(/(https?:\/\/[^\s<>"']+)/g, '<a class="link link-primary" href="$1" target="_blank" rel="noopener">$1</a>');
 }
 
+export function fmtBytes(n) {
+  if (n == null || Number.isNaN(+n)) return '';
+  const units = ['bytes', 'KB', 'MB', 'GB', 'TB'];
+  let v = +n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return i ? `${v.toFixed(v < 10 ? 1 : 0)} ${units[i]}` : `${v} bytes`;
+}
+
+/**
+ * A diff of a Git LFS pointer file (git diffs the small pointer, not the real content).
+ * Returns { oldSize, newSize, oldOid, newOid } or null.
+ */
+export function lfsDiffInfo(diff) {
+  if (!diff || !/^[ +-]version https:\/\/git-lfs\.github\.com\/spec\/v1$/m.test(diff)) return null;
+  const pick = (sign, key) => diff.match(new RegExp(`^[${sign} ]${key} (\\S+)$`, 'm'))?.[1] ?? null;
+  return { oldOid: pick('-', 'oid'), newOid: pick('+', 'oid'), oldSize: pick('-', 'size'), newSize: pick('+', 'size') };
+}
+
 export function statusLabel(s) {
   return { M: 'Modified', A: 'Added', D: 'Deleted', R: 'Renamed', C: 'Copied', T: 'Type changed', U: 'Unmerged', '?': 'Untracked', '!': 'Ignored' }[s] || s;
 }

@@ -74,6 +74,10 @@ export function eventsUrl(repo) {
   return `/api/events?token=${encodeURIComponent(TOKEN)}&repo=${encodeURIComponent(repo)}`;
 }
 
+export function notificationsUrl() {
+  return `/api/notifications/stream?token=${encodeURIComponent(TOKEN)}`;
+}
+
 export function blobUrl(rev, path) {
   return `/api/blob?token=${encodeURIComponent(TOKEN)}&repo=${encodeURIComponent(app.repo)}&rev=${encodeURIComponent(rev)}&path=${encodeURIComponent(path)}`;
 }

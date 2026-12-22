@@ -1,12 +1,12 @@
 <script>
   import { onMount } from 'svelte';
   import { api, act } from '../lib/api.js';
-  import { useRefresh } from '../lib/state.svelte.js';
+  import { useRefresh, prefs } from '../lib/state.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
   import { contextMenu, copyText } from '../lib/ui.svelte.js';
   import { relTime, fmtDate } from '../lib/format.js';
   import { checkout, createBranch } from '../lib/actions.js';
-  import { syncStack, setStackParent, removeFromStack, pushBranches, flatten, submitStack, landBranch } from '../lib/stacks.js';
+  import { syncStack, setStackParent, removeFromStack, pushBranches, flatten, submitStack, landBranch, forgeLabel } from '../lib/stacks.js';
   import Badge from '../components/Badge.svelte';
   import Spinner from '../components/Spinner.svelte';
   import Empty from '../components/Empty.svelte';
@@ -17,6 +17,7 @@
   let showUntracked = $state(false);
   let forge = $state.raw(null);
   let prs = $state.raw({});
+  let predicted = $state.raw({});
 
   async function load() {
     try {
@@ -26,6 +27,23 @@
       error = err.message;
     }
     loadPRs();
+    loadPredictions();
+  }
+
+  // Conflict preview for every branch that needs a sync (runs git merge-tree; no files are touched).
+  let predictReq = 0;
+  async function loadPredictions() {
+    const my = ++predictReq;
+    if (!data?.stacks.some((s) => outOfDate(s))) {
+      predicted = {};
+      return;
+    }
+    try {
+      const r = await api('stackPredictAll', { strategy: prefs('stackStrategy', 'rebase') });
+      if (my === predictReq) predicted = r.branches || {};
+    } catch {
+      if (my === predictReq) predicted = {};
+    }
   }
 
   // Pull request status comes from the network, so it loads separately and never blocks the tree.
@@ -72,6 +90,7 @@
       n.parent ? { label: 'Remove from stack…', danger: !!n.children.length, onClick: () => removeFromStack(n) } : null,
       '-',
       n.parent && !n.parentMissing ? { label: `Compare with ${n.parent}`, onClick: () => navigate('compare', { base: n.parent, head: n.name }) } : null,
+      prs[n.name] && ['open', 'draft'].includes(prs[n.name].state) ? { label: `Review comments on ${prs[n.name].ref}`, onClick: () => navigate('review', { branch: n.name }) } : null,
       { label: 'View history', onClick: () => navigate('history', { ref: n.name }) },
       { label: 'Copy name', onClick: () => copyText(n.name) },
     ];
@@ -93,6 +112,17 @@
     {/if}
   {/if}
   {#if n.gone}<Badge kind="danger" title="The remote branch was deleted (often: merged)">remote gone</Badge>{/if}
+  {@const p = predicted[n.name]}
+  {#if p && n.upToDate === false}
+    {#if p.conflicts.length}
+      <span data-conflict-badge><Badge kind="danger" title="Syncing will stop with conflicts in:
+{p.conflicts.join('\n')}">⚠ {p.conflicts.length} conflict{p.conflicts.length === 1 ? '' : 's'}</Badge></span>
+    {:else if p.unknown}
+      <span class="text-xs opacity-50" title="Can be checked once the conflicts below it are resolved">conflicts: ?</span>
+    {:else}
+      <span class="text-xs opacity-60" title="Syncing should not conflict">clean sync</span>
+    {/if}
+  {/if}
 {/snippet}
 
 {#snippet prBadge(n)}
@@ -103,6 +133,11 @@
       {#if pr.checks}<span class="text-xs {CHECKS[pr.checks][1]}" title={CHECKS[pr.checks][2]}>{CHECKS[pr.checks][0]}</span>{/if}
       {#if pr.review === 'approved'}<span class="text-xs text-success" title="Approved">👍</span>{:else if pr.review === 'changes_requested'}<span class="text-xs text-error" title="Changes requested">✎</span>{/if}
     </a>
+    {#if pr.state === 'open' || pr.state === 'draft'}
+      <button class="btn btn-ghost btn-xs px-1 {pr.unresolved ? 'text-warning' : 'opacity-60'}" data-review-link
+        title={pr.unresolved ? `${pr.unresolved} unresolved comment${pr.unresolved === 1 ? '' : 's'}: review in gitstuff` : 'Review comments in gitstuff'}
+        onclick={() => navigate('review', { branch: n.name })}>💬{#if pr.unresolved}&nbsp;{pr.unresolved}{/if}</button>
+    {/if}
   {/if}
 {/snippet}
 
@@ -188,9 +223,9 @@
               <button class="btn btn-sm btn-primary" onclick={() => landAll(root)}>Land merged ({mergedIn(root).length})</button>
             {/if}
             {#if forge && !forge.error && forge.hasToken}
-              <button class="btn btn-sm" title="Push and open/update a {forge.type === 'gitlab' ? 'merge request' : 'pull request'} per branch" onclick={() => submitStack(root, forge, prs)}>⇡ Submit {forge.type === 'gitlab' ? 'MRs' : 'PRs'}</button>
+              <button class="btn btn-sm" title="Push and open/update a {forge.type === 'gitlab' ? 'merge request' : 'pull request'} per branch on {forgeLabel(forge)}" onclick={() => submitStack(root, forge, prs)}>⇡ Submit {forge.type === 'gitlab' ? 'MRs' : 'PRs'}</button>
             {:else if forge}
-              <button class="btn btn-sm btn-ghost" title={forge.error || `Add an access token for ${forge.host}`} onclick={() => navigate('settings')}>Connect {forge.type === 'gitlab' ? 'GitLab' : forge.type === 'github' ? 'GitHub' : 'code hosting'}…</button>
+              <button class="btn btn-sm btn-ghost" title={forge.error || `Add an access token for ${forge.host}`} onclick={() => navigate('settings')}>Connect {forgeLabel(forge)}…</button>
             {/if}
             <button class="btn btn-sm" onclick={() => pushBranches(all)}>↑ Push stack</button>
             <button class="btn btn-sm {stale ? 'btn-primary' : ''}" onclick={() => syncStack(root.name, { includeSelf: !!root.parent })}>⟳ Sync stack</button>

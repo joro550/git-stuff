@@ -9,6 +9,7 @@
   import { NAV_FLAT } from './lib/nav.js';
   import { openPalette, branchSwitcher } from './lib/commands.js';
   import { undoLast } from './lib/undo.js';
+  import { connectNotifications } from './lib/notify.svelte.js';
 
   import Sidebar from './components/Sidebar.svelte';
   import Topbar from './components/Topbar.svelte';
@@ -38,11 +39,13 @@
   import Activity from './views/Activity.svelte';
   import Settings from './views/Settings.svelte';
   import Bisect from './views/Bisect.svelte';
+  import Review from './views/Review.svelte';
+  import Modules from './views/Modules.svelte';
 
   const VIEWS = {
     changes: Changes, history: History, branches: Branches, stacks: Stacks, worktrees: Worktrees, stashes: Stashes, tags: Tags,
     remotes: Remotes, files: Files, filehistory: FileHistory, search: Search, compare: Compare, reflog: Reflog,
-    insights: Insights, console: Console, activity: Activity, settings: Settings, bisect: Bisect,
+    insights: Insights, console: Console, activity: Activity, settings: Settings, bisect: Bisect, review: Review, modules: Modules,
   };
 
   let booted = $state(false);
@@ -84,6 +87,7 @@
 
   onMount(() => {
     initTheme();
+    connectNotifications();
     const timer = setInterval(() => {
       // Live updates make polling unnecessary; poll only while the change feed is down.
       if (document.visibilityState === 'visible' && app.repo && !app.busy && !app.live) refreshOverview();

@@ -3,6 +3,7 @@ import { api, act } from './api.js';
 import { app, emit, prefs, setPref } from './state.svelte.js';
 import { modal, formDialog, confirmDialog, toast } from './ui.svelte.js';
 import { localBranchNames } from './actions.js';
+import ConflictPreview from '../components/ConflictPreview.svelte';
 
 /** Sync `branch` (if stacked) and everything stacked above it onto their parents' latest commits. */
 export async function syncStack(branch, { includeSelf = true } = {}) {
@@ -30,6 +31,7 @@ export async function syncStack(branch, { includeSelf = true } = {}) {
       ? 'Each branch is updated with the latest commits of its parent, from the bottom of the stack to the top:'
       : `No branches are stacked here yet; this only updates ${plan.root}.`,
     list: plan.steps.map((s) => `${s.branch}  ←  ${s.parent}`),
+    below: plan.steps.length ? { component: ConflictPreview, props: { method: 'predictStack', params: { branch, includeSelf, strategy: prefs('stackStrategy', 'rebase') } } } : undefined,
     fields,
     actions: [
       { label: 'Cancel', value: null },
@@ -114,7 +116,10 @@ export async function pushBranches(names) {
   emit('changed');
 }
 
-const PR = (forge) => (forge?.type === 'gitlab' ? 'merge request' : 'pull request');
+export const PR = (forge) => (forge?.type === 'gitlab' ? 'merge request' : 'pull request');
+
+const FORGE_LABEL = { github: 'GitHub', gitlab: 'GitLab', azure: 'Azure DevOps' };
+export const forgeLabel = (forge) => FORGE_LABEL[forge?.type] || forge?.host || 'code hosting';
 
 /** Push the stack and open/update one PR per branch, each targeting its parent. */
 export async function submitStack(root, forge, prs = {}) {
@@ -126,7 +131,7 @@ export async function submitStack(root, forge, prs = {}) {
     return `${b}: ${open ? `update ${pr.ref}` : `open a new ${PR(forge)}`}`;
   });
   const v = await modal({
-    title: `Submit stack to ${forge.host}`,
+    title: `Submit stack to ${forgeLabel(forge)}${forge.type === 'azure' ? '' : ` (${forge.host})`}`,
     intro: `Pushes each branch (force-with-lease) and opens or updates one ${PR(forge)} per branch, targeting the branch below it. Every description gets a list of the whole stack.`,
     list: lines,
     fields: [{ name: 'draft', label: `Open new ${PR(forge)}s as drafts`, type: 'checkbox', value: prefs('prDraft', false) }],

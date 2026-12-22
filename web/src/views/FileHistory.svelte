@@ -1,10 +1,10 @@
 <script>
   import { onMount, tick } from 'svelte';
-  import { api } from '../lib/api.js';
+  import { api, blobUrl } from '../lib/api.js';
   import { prefs, setPref } from '../lib/state.svelte.js';
   import { navigate, replaceHash } from '../lib/router.svelte.js';
   import { contextMenu, copyText, ui } from '../lib/ui.svelte.js';
-  import { relTime, fmtDate, statusLabel } from '../lib/format.js';
+  import { relTime, fmtDate, statusLabel, fmtBytes, lfsDiffInfo } from '../lib/format.js';
   import { renderDiff, contentAsDiff, diffStats, parseDiff } from '../lib/diff.js';
   import SplitPane from '../components/SplitPane.svelte';
   import Toggle from '../components/Toggle.svelte';
@@ -147,6 +147,18 @@
     if (revs[i - 1]) fetchRev(i - 1);
 
     if (r.error) return (content = { kind: 'error', text: r.error });
+    // Git LFS: git only stores a small pointer; show the real image, or say what changed.
+    const lfs = r.lfs ? { newSize: r.lfs.size } : r.mode === 'diff' ? lfsDiffInfo(r.diff) : null;
+    if (lfs) {
+      const c = revs[i];
+      const p = c.path || filePath;
+      if (/\.(png|jpe?g|gif|webp|bmp|ico)$/i.test(p) && r.mode !== 'deleted') return (content = { kind: 'image', src: blobUrl(c.sha, p) });
+      return (content = {
+        kind: 'message',
+        text: 'Large file stored in Git LFS',
+        sub: lfs.oldSize && lfs.newSize ? `Size ${fmtBytes(lfs.oldSize)} → ${fmtBytes(lfs.newSize)}` : lfs.newSize ? `Size ${fmtBytes(lfs.newSize)}` : '',
+      });
+    }
     if (r.binary || r.tooLarge || r.missing) {
       return (content = { kind: 'message', text: r.binary ? `Binary file (${r.size} bytes)` : r.tooLarge ? 'File too large to display' : 'File not present at this revision' });
     }
@@ -336,6 +348,8 @@
             <ErrorBox message={content.text} />
           {:else if content.kind === 'message'}
             <Empty text={content.text} sub={content.sub} />
+          {:else if content.kind === 'image'}
+            <div class="p-4 text-center"><img class="checker inline-block max-w-full max-h-[75vh] border border-base-300 rounded" src={content.src} alt={filePath} /></div>
           {/if}
           <div bind:this={diffEl} class={content.kind === 'diff' ? '' : 'hidden'}></div>
         </div>

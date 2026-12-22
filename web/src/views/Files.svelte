@@ -4,7 +4,7 @@
   import { useRefresh } from '../lib/state.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
   import { contextMenu, copyText } from '../lib/ui.svelte.js';
-  import { esc, relTime, fmtDate } from '../lib/format.js';
+  import { esc, relTime, fmtDate, fmtBytes } from '../lib/format.js';
   import { refNames } from '../lib/actions.js';
   import SplitPane from '../components/SplitPane.svelte';
   import Toggle from '../components/Toggle.svelte';
@@ -88,7 +88,8 @@
       } else {
         const r = await api('fileAt', { rev, path: f });
         if (my !== req) return;
-        if (r.binary) view = { message: `Binary file (${r.size} bytes)` };
+        if (r.lfs) view = { message: `Large file stored in Git LFS (${fmtBytes(r.lfs.size)})`, sub: r.lfs.oid ? `Only a pointer is kept in git (oid ${r.lfs.oid.slice(0, 12)}…). Open Submodules & LFS to download large files.` : '' };
+        else if (r.binary) view = { message: `Binary file (${r.size} bytes)` };
         else if (r.tooLarge) view = { message: `File too large to display (${r.size} bytes)` };
         else if (r.missing) view = { message: 'File does not exist at this revision' };
         else view = { content: r.content };
@@ -205,7 +206,7 @@
         {:else if view.error}
           <ErrorBox message={view.error} />
         {:else if view.message}
-          <Empty text={view.message} />
+          <Empty text={view.message} sub={view.sub} />
         {:else if view.image}
           <div class="p-4 text-center"><img class="checker inline-block max-w-full max-h-[75vh] border border-base-300 rounded" src={view.image} alt={selected} /></div>
         {:else if view.blameHtml != null}

@@ -5,6 +5,10 @@
   import { formDialog, confirmDialog } from '../lib/ui.svelte.js';
   import Badge from '../components/Badge.svelte';
   import CodeHosting from '../components/CodeHosting.svelte';
+  import NotificationSettings from '../components/NotificationSettings.svelte';
+  import { tick } from 'svelte';
+
+  let { params = {} } = $props();
   import Spinner from '../components/Spinner.svelte';
   import Empty from '../components/Empty.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
@@ -42,7 +46,13 @@
       error = err.message;
     }
   }
-  onMount(load);
+  onMount(async () => {
+    await load();
+    if (params.section) {
+      await tick();
+      document.getElementById(params.section)?.scrollIntoView({ block: 'start' });
+    }
+  });
 
   const filtered = $derived((entries || []).filter((e) => !filter || e.key.includes(filter.toLowerCase()) || e.value.toLowerCase().includes(filter.toLowerCase())));
 
@@ -99,6 +109,8 @@
         </div></div>
 
         <CodeHosting />
+
+        <NotificationSettings />
 
         <div class="card card-border bg-base-200"><div class="card-body p-5 gap-3">
           <h3 class="card-title text-base">Recommended settings</h3>

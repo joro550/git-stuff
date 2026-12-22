@@ -3,8 +3,10 @@
   import { api, act, blobUrl } from '../lib/api.js';
   import { app, prefs, setPref, useRefresh } from '../lib/state.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
-  import { contextMenu, confirmDialog, toast, formDialog, copyText } from '../lib/ui.svelte.js';
-  import { splitPath, esc } from '../lib/format.js';
+  import { contextMenu, confirmDialog, toast, formDialog, copyText, modal } from '../lib/ui.svelte.js';
+  import { splitPath, esc, lfsDiffInfo, fmtBytes } from '../lib/format.js';
+  import { openRepo } from '../lib/session.js';
+  import AbsorbDialog from '../components/AbsorbDialog.svelte';
   import { undoLastCommit } from '../lib/actions.js';
   import SplitPane from '../components/SplitPane.svelte';
   import StatusIcon from '../components/StatusIcon.svelte';
@@ -67,7 +69,7 @@
     if (IMAGE_RE.test(f.path) && f.kind !== 'conflicted') return (result = { image: true, f });
     result = { loading: true, f };
     try {
-      const r = await api('diffFile', { path: f.path, orig: f.orig, kind: f.kind, ignoreWs, context });
+      const r = await api('diffFile', { path: f.path, orig: f.orig, kind: f.kind, ignoreWs, context, submodule: f.submodule || undefined });
       if (my === req) result = { ...r, f };
     } catch (err) {
       if (my === req) result = { error: err.message, f };
@@ -167,8 +169,18 @@
     if (v) act('appendGitignore', { pattern: v.pattern }, { success: `Added ${v.pattern} to .gitignore` });
   }
 
+  // Fold changes into the earlier commits they belong to (see AbsorbDialog).
+  const canAbsorb = $derived(!!s?.branch?.head && [...staged, ...unstaged].some((f) => f.kind !== 'untracked' && !f.submodule));
+  function absorb(paths = null) {
+    modal({ title: 'Fold changes into earlier commits', wide: true, component: AbsorbDialog, props: { paths } });
+  }
+
+  const lfsInfo = $derived(result.diff ? lfsDiffInfo(result.diff) : null);
+
   function moreMenu(e) {
     contextMenu(e, [
+      { label: 'Fold changes into earlier commits (absorb)…', disabled: !canAbsorb, onClick: () => absorb() },
+      '-',
       { label: 'Discard all changes…', danger: true, onClick: discardAll },
       { label: 'Clean untracked files…', danger: true, onClick: cleanUntracked },
       '-',
@@ -188,6 +200,7 @@
       f.kind === 'staged' ? { label: 'Unstage', onClick: () => unstage(ts) } : null,
       editable ? { label: 'Stage', onClick: () => stage(ts) } : null,
       editable ? { label: 'Discard changes…', danger: true, onClick: () => discard(ts) } : null,
+      ts.every((x) => x.kind === 'staged' || x.kind === 'unstaged') && !f.submodule && s?.branch?.head ? { label: 'Fold into earlier commit…', onClick: () => absorb([...new Set(ts.map((x) => x.path))]) } : null,
       f.kind === 'conflicted' ? { label: 'Resolve using ours', onClick: () => act('resolveConflict', { path: f.path, side: 'ours' }, { success: 'Resolved with our version' }) } : null,
       f.kind === 'conflicted' ? { label: 'Resolve using theirs', onClick: () => act('resolveConflict', { path: f.path, side: 'theirs' }, { success: 'Resolved with their version' }) } : null,
       f.kind === 'conflicted' ? { label: 'Mark as resolved', onClick: () => act('resolveConflict', { path: f.path }, {}) } : null,
@@ -276,6 +289,7 @@
         <div class="flex-1"></div>
         <button class="btn btn-xs" title="Stage everything" onclick={() => act('stageAll', {}, {})}>Stage all</button>
         <button class="btn btn-xs" title="Unstage everything" onclick={() => act('unstageAll', {}, {})}>Unstage all</button>
+        {#if canAbsorb}<button class="btn btn-xs" data-absorb-button title="Fold these changes into the earlier commits (or lower stacked branches) they belong to" onclick={() => absorb()}>⤵ Absorb</button>{/if}
         <button class="btn btn-ghost btn-xs" title="More" onclick={moreMenu}>⋯</button>
       </div>
       <div class="pane-scroll">
@@ -368,6 +382,30 @@
           {/if}
         {:else if result.note && !result.diff}
           <Empty text={result.note} />
+        {:else if result.submodule}
+          {@const sm = result.submodule}
+          <div class="p-4 flex flex-col gap-3" data-submodule-diff>
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="text-lg">▣</span>
+              <b>Submodule {sm.path}</b>
+              {#if sm.dirty}<Badge kind="tag" title="Uncommitted changes inside the submodule">{sm.dirty} changed inside</Badge>{/if}
+              <div class="flex-1"></div>
+              <button class="btn btn-sm" onclick={() => navigate('modules')}>Submodules…</button>
+              <button class="btn btn-sm btn-primary" onclick={() => openRepo(sm.abs)}>Open submodule</button>
+            </div>
+            <p class="text-sm opacity-70">A submodule is recorded as a single commit id. {sm.dirty ? 'It also has uncommitted changes of its own; open it to commit them there first.' : ''}</p>
+            {#if sm.summary}<pre class="bg-base-200 rounded-box p-3 text-xs whitespace-pre-wrap">{sm.summary}</pre>{:else}<div class="text-sm opacity-60">The recorded commit did not change.</div>{/if}
+          </div>
+        {:else if result.lfs || lfsInfo}
+          {@const li = lfsInfo || { newSize: result.lfs.size }}
+          <div class="p-4 flex flex-col gap-2" data-lfs-diff>
+            <div><b>Large file stored in Git LFS</b></div>
+            <div class="text-sm opacity-70">
+              Git keeps only a small pointer to it.
+              {#if li.oldSize && li.newSize}Size {fmtBytes(li.oldSize)} → {fmtBytes(li.newSize)}.{:else if li.newSize}Size {fmtBytes(li.newSize)}.{/if}
+            </div>
+            <details class="text-xs"><summary class="cursor-pointer opacity-60">Pointer change</summary><DiffView diff={result.diff || ''} /></details>
+          </div>
         {:else}
           <DiffView diff={result.diff} opts={diffOpts} bind:ctl />
         {/if}

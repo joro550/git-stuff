@@ -3,6 +3,7 @@
 import path from 'node:path';
 import { createServer as createVite } from 'vite';
 import { createServer } from '../src/server.js';
+import { startNotifier } from '../src/notify.js';
 
 const TOKEN = 'gitstuff-dev';
 const repo = process.argv[2] ? path.resolve(process.argv[2]) : null;
@@ -17,6 +18,7 @@ for (let p = 4580; p < 4600 && !apiPort; p++) {
   }
 }
 if (!apiPort) throw new Error('No free port for the API server');
+startNotifier();
 
 // Vite exposes VITE_* variables from process.env to the client (import.meta.env).
 process.env.VITE_GITSTUFF_TOKEN = TOKEN;

@@ -10,6 +10,8 @@
   import Badge from '../components/Badge.svelte';
   import Spinner from '../components/Spinner.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
+  import NotificationBell from '../components/NotificationBell.svelte';
+  import { notes, openEvent } from '../lib/notify.svelte.js';
 
   let path = $state('');
   let repos = $state.raw(null);
@@ -87,6 +89,18 @@
     }
   }
 
+  // New background-check results change what the cards show.
+  let seenEvents = notes.events.length;
+  $effect(() => {
+    const n = notes.events.length;
+    if (n !== seenEvents) {
+      seenEvents = n;
+      load();
+    }
+  });
+  const alertsFor = (p) => notes.events.filter((e) => e.repo.toLowerCase() === p.toLowerCase()).slice(0, 3);
+  const LEVEL = { success: 'alert-success', warning: 'alert-warning', error: 'alert-error', info: 'alert-info' };
+
   const sameRepo = (p) => app.repo && p.toLowerCase() === app.repo.toLowerCase();
   const needsAttention = (r) => r.changes || r.conflicts || r.op || r.ahead || r.behind || r.stacks?.stale || r.cleanup?.length;
 </script>
@@ -111,6 +125,7 @@
         <button class="btn btn-sm btn-soft" onclick={clone}>⇣ Clone…</button>
         <button class="btn btn-sm btn-soft" onclick={init}>+ Init…</button>
         <button class="btn btn-sm btn-ghost" title="Refresh" onclick={load}>⟳</button>
+        {#if !app.overview}<NotificationBell />{/if}
       </div>
     </div>
 
@@ -158,6 +173,11 @@
                 {#if r.lastSubject}
                   <div class="text-xs opacity-60 truncate">Last commit {relTime(r.lastDate)} · {r.lastSubject}</div>
                 {/if}
+                {#each alertsFor(r.path) as ev (ev.id)}
+                  <button class="alert {LEVEL[ev.level] || ''} alert-soft py-1 px-3 text-xs text-left justify-start" data-repo-alert onclick={() => openEvent(ev)}>
+                    <span class="font-semibold">{ev.title}</span><span class="opacity-60">{relTime(ev.time)}</span>
+                  </button>
+                {/each}
                 {#if r.worktrees.length}
                   <div class="mt-1 rounded-box border border-base-300 bg-base-100">
                     {#each r.worktrees as w (w.path)}

@@ -1,12 +1,14 @@
-// Code hosting (GitHub / GitLab): pull requests for stacked branches.
+// Code hosting (GitHub / GitLab / Azure DevOps): pull requests for stacked branches and their reviews.
 //
 // The repository is detected from its remote URL. Per-repo overrides (git config --local):
-//   gitstuff.forge.type   github | gitlab
-//   gitstuff.forge.api    API base URL, e.g. https://github.example.com/api/v3
-//   gitstuff.forge.repo   owner/repo (GitHub) or group/subgroup/project (GitLab)
+//   gitstuff.forge.type   github | gitlab | azure
+//   gitstuff.forge.api    API base URL, e.g. https://github.example.com/api/v3,
+//                         or for Azure DevOps the organisation/collection URL (https://dev.azure.com/org)
+//   gitstuff.forge.repo   owner/repo (GitHub), group/subgroup/project (GitLab), project/repo (Azure DevOps)
 //   gitstuff.forge.remote remote to use (default: origin)
-// Tokens: saved in ~/.gitstuff.json per host, or GITHUB_TOKEN / GH_TOKEN / GITLAB_TOKEN.
-// Tokens never leave the server: the UI only learns whether one is configured.
+// Tokens: saved in ~/.gitstuff.json per host, or GITHUB_TOKEN / GH_TOKEN / GITLAB_TOKEN /
+// AZURE_DEVOPS_TOKEN / AZURE_DEVOPS_EXT_PAT. Tokens never leave the server: the UI only learns
+// whether one is configured.
 
 import { git, gitOut, safeRef } from './git.js';
 import { loadStore, saveStore } from './store.js';
@@ -29,6 +31,58 @@ export function parseRemoteUrl(url) {
   return null;
 }
 
+const enc = encodeURIComponent;
+const dec = (s) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+
+/**
+ * Azure DevOps remotes:
+ *   https://dev.azure.com/{org}/{project}/_git/{repo}        (project may be omitted when it equals repo)
+ *   https://{org}.visualstudio.com/[DefaultCollection/]{project}/_git/{repo}
+ *   git@ssh.dev.azure.com:v3/{org}/{project}/{repo}           {org}@vs-ssh.visualstudio.com:v3/{org}/{project}/{repo}
+ *   https://server/{collection...}/{project}/_git/{repo}      (Azure DevOps Server)
+ */
+export function parseAzure(parsed) {
+  if (!parsed) return null;
+  const { host } = parsed;
+  const segs = parsed.path.split('/').filter(Boolean).map(dec);
+  if (host === 'ssh.dev.azure.com' || host === 'vs-ssh.visualstudio.com') {
+    if (segs[0] !== 'v3' || segs.length < 4) return null;
+    const [, org, project, repo] = segs;
+    return host === 'ssh.dev.azure.com'
+      ? { apiUrl: `https://dev.azure.com/${enc(org)}`, tokenHost: 'dev.azure.com', project, repo }
+      : { apiUrl: `https://${org}.visualstudio.com`, tokenHost: `${org}.visualstudio.com`, project, repo };
+  }
+  const gi = segs.indexOf('_git');
+  if (gi === -1 || gi + 1 >= segs.length) return null;
+  const repo = segs[gi + 1];
+  if (host === 'dev.azure.com') {
+    if (gi < 1) return null;
+    return { apiUrl: `https://dev.azure.com/${enc(segs[0])}`, tokenHost: host, project: gi >= 2 ? segs[gi - 1] : repo, repo };
+  }
+  if (host.endsWith('.visualstudio.com')) {
+    const coll = segs[0] === 'DefaultCollection' ? '/DefaultCollection' : '';
+    const hasProject = gi >= 1 && !(gi === 1 && coll);
+    return { apiUrl: `https://${host}${coll}`, tokenHost: host, project: hasProject ? segs[gi - 1] : repo, repo };
+  }
+  // Azure DevOps Server: everything before the project is the collection path.
+  const prefix = segs.slice(0, gi >= 2 ? gi - 1 : gi);
+  return { apiUrl: `https://${host}/${prefix.map(enc).join('/')}`.replace(/\/$/, ''), tokenHost: host, project: gi >= 2 ? segs[gi - 1] : repo, repo };
+}
+
+const ENV_TOKENS = {
+  github: () => process.env.GITHUB_TOKEN || process.env.GH_TOKEN,
+  gitlab: () => process.env.GITLAB_TOKEN,
+  azure: () => process.env.AZURE_DEVOPS_TOKEN || process.env.AZURE_DEVOPS_EXT_PAT,
+};
+
+export const FORGE_LABEL = { github: 'GitHub', gitlab: 'GitLab', azure: 'Azure DevOps' };
+
 /** Work out which forge/repo this repository lives on. Never throws: returns { error } instead. */
 export async function detectForge(cwd) {
   const remote = (await cfg(cwd, 'gitstuff.forge.remote')) || 'origin';
@@ -37,16 +91,32 @@ export async function detectForge(cwd) {
   const store = await loadStore();
   let type = await cfg(cwd, 'gitstuff.forge.type');
   let apiUrl = await cfg(cwd, 'gitstuff.forge.api');
-  const repo = (await cfg(cwd, 'gitstuff.forge.repo')) || parsed?.path || null;
-  let host = parsed?.host || (apiUrl ? new URL(apiUrl).host : null);
-  if (!host || !repo) return { error: `No ${remote} remote on GitHub or GitLab was found`, remote };
+  const repoOverride = await cfg(cwd, 'gitstuff.forge.repo');
+  const azure = parseAzure(parsed);
+  if (!type && azure) type = 'azure';
+
+  if (type === 'azure') {
+    const [project, repoName] = repoOverride ? repoOverride.split('/').map(dec) : [azure?.project, azure?.repo];
+    apiUrl = (apiUrl || azure?.apiUrl || '').replace(/\/+$/, '');
+    if (!apiUrl || !project || !repoName) return { error: `Could not work out the Azure DevOps organisation/project from the ${remote} remote. Set gitstuff.forge.api and gitstuff.forge.repo.`, remote };
+    const host = azure?.tokenHost || new URL(apiUrl).host;
+    const saved = store.forges?.[host] || {};
+    if (saved.apiUrl && !(await cfg(cwd, 'gitstuff.forge.api'))) apiUrl = saved.apiUrl.replace(/\/+$/, '');
+    return {
+      type, host, repo: `${project}/${repoName}`, project, repoName, apiUrl, remote,
+      token: saved.token || ENV_TOKENS.azure() || null,
+      webUrl: `${apiUrl}/${enc(project)}/_git/${enc(repoName)}`,
+    };
+  }
+
+  const repo = repoOverride || parsed?.path || null;
+  const host = parsed?.host || (apiUrl ? new URL(apiUrl).host : null);
+  if (!host || !repo) return { error: `No ${remote} remote on GitHub, GitLab or Azure DevOps was found`, remote };
   const saved = store.forges?.[host] || {};
   type ||= saved.type || (host.includes('gitlab') ? 'gitlab' : host.includes('github') ? 'github' : null);
-  if (!type) return { error: `Don't know whether ${host} is GitHub or GitLab. Set it under Settings → Code hosting.`, host, remote };
+  if (!type) return { error: `Don't know whether ${host} is GitHub, GitLab or Azure DevOps. Set it under Settings → Code hosting.`, host, remote };
   apiUrl ||= saved.apiUrl || (type === 'github' ? (host === 'github.com' ? 'https://api.github.com' : `https://${host}/api/v3`) : `https://${host}/api/v4`);
-  const token = saved.token
-    || (type === 'github' ? process.env.GITHUB_TOKEN || process.env.GH_TOKEN : process.env.GITLAB_TOKEN)
-    || null;
+  const token = saved.token || ENV_TOKENS[type]?.() || null;
   const webUrl = `https://${host}/${repo}`;
   return { type, host, repo, apiUrl: apiUrl.replace(/\/+$/, ''), token, webUrl, remote };
 }
@@ -58,19 +128,27 @@ function publicInfo(f) {
 
 // ----- HTTP clients ---------------------------------------------------------------------
 
-async function request(f, method, path, body) {
+async function request(f, method, pathOrUrl, body) {
   if (!f.token) throw new Error(`No access token for ${f.host}. Add one under Settings → Code hosting.`);
-  const headers = { 'User-Agent': 'gitstuff', 'Content-Type': 'application/json' };
+  const url = /^https?:\/\//.test(pathOrUrl) ? pathOrUrl : f.apiUrl + pathOrUrl;
+  const headers = { 'User-Agent': 'gitstuff', 'Content-Type': 'application/json', Accept: 'application/json' };
   if (f.type === 'github') {
     headers.Authorization = `Bearer ${f.token}`;
     headers.Accept = 'application/vnd.github+json';
     headers['X-GitHub-Api-Version'] = '2022-11-28';
+  } else if (f.type === 'azure') {
+    headers.Authorization = `Basic ${Buffer.from(`:${f.token}`).toString('base64')}`;
   } else headers['PRIVATE-TOKEN'] = f.token;
   let res;
   try {
-    res = await fetch(f.apiUrl + path, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30000) });
+    res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30000) });
   } catch (err) {
     throw new Error(`Could not reach ${f.apiUrl}: ${err.cause?.message || err.message}`);
+  }
+  const label = FORGE_LABEL[f.type];
+  // Azure DevOps answers a bad/expired token with a sign-in page instead of an error status.
+  if (f.type === 'azure' && (res.status === 203 || /text\/html/.test(res.headers.get('content-type') || ''))) {
+    throw new Error('Azure DevOps did not accept the access token (it returned a sign-in page). Check that the token is valid and has the Code (Read & write) scope.');
   }
   const text = await res.text();
   let json = null;
@@ -80,10 +158,39 @@ async function request(f, method, path, body) {
   if (!res.ok) {
     const detail = json?.errors?.map?.((e) => e.message || e.code).filter(Boolean).join('; ');
     const msg = json?.message || json?.error || text.slice(0, 200);
-    throw new Error(`${f.type === 'github' ? 'GitHub' : 'GitLab'} ${res.status}: ${[].concat(msg).join(' ')}${detail ? ` (${detail})` : ''}`);
+    throw new Error(`${label} ${res.status}: ${[].concat(msg).join(' ')}${detail ? ` (${detail})` : ''}`);
   }
   return json;
 }
+
+function githubGraphqlUrl(f) {
+  if (f.apiUrl === 'https://api.github.com') return 'https://api.github.com/graphql';
+  if (/\/api\/v3$/.test(f.apiUrl)) return f.apiUrl.replace(/\/api\/v3$/, '/api/graphql');
+  return `${f.apiUrl}/graphql`;
+}
+
+async function graphql(f, query, variables) {
+  const r = await request(f, 'POST', githubGraphqlUrl(f), { query, variables });
+  if (r?.errors?.length) throw new Error(`GitHub: ${r.errors.map((e) => e.message).join('; ')}`);
+  return r.data;
+}
+
+/** Azure DevOps repository-scoped API path (api-version appended). */
+const az = (f, rest, version = '7.1') => `/${enc(f.project)}/_apis/git/repositories/${enc(f.repoName)}${rest}${rest.includes('?') ? '&' : '?'}api-version=${version}`;
+
+/** Azure DevOps descriptions are limited to 4000 characters: shorten the text, keep the stack map. */
+function clipAzure(body) {
+  if (!body || body.length <= 4000) return body;
+  const i = body.indexOf(MARK_START);
+  if (i === -1) return body.slice(0, 3999) + '…';
+  const tail = body.slice(i);
+  if (tail.length > 3900) return body.slice(0, 3999) + '…';
+  return body.slice(0, 4000 - tail.length - 3).trimEnd() + '…\n\n' + tail;
+}
+
+const AZ_POLICY = { approved: 'success', rejected: 'failure', broken: 'failure', running: 'pending', queued: 'pending' };
+const AZ_STATUS = { succeeded: 'success', failed: 'failure', error: 'failure', pending: 'pending' };
+const worst = (states) => (states.includes('failure') ? 'failure' : states.includes('pending') ? 'pending' : states.length ? 'success' : null);
 
 const project = (f) => `/projects/${encodeURIComponent(f.repo)}`;
 
@@ -162,8 +269,151 @@ const providers = {
     }).then((m) => ({ number: m.iid, ref: `!${m.iid}`, url: m.web_url })),
     update: (f, number, { base, body }) => request(f, 'PUT', `${project(f)}/merge_requests/${number}`, { ...(base ? { target_branch: base } : {}), ...(body != null ? { description: body } : {}) }),
     whoami: (f) => request(f, 'GET', '/user').then((u) => u.username),
+
+    async threads(f, pr) {
+      const ds = await request(f, 'GET', `${project(f)}/merge_requests/${pr.number}/discussions?per_page=100`);
+      return ds.map((d) => {
+        const notes = (d.notes || []).filter((n) => !n.system);
+        if (!notes.length) return null;
+        const pos = notes[0].position;
+        const resolvable = notes.some((n) => n.resolvable);
+        return {
+          id: d.id,
+          path: pos ? pos.new_path || pos.old_path : null,
+          line: pos ? pos.new_line ?? pos.old_line ?? null : null,
+          side: pos && pos.new_line == null && pos.old_line != null ? 'old' : 'new',
+          outdated: false,
+          resolvable,
+          resolved: resolvable && notes.filter((n) => n.resolvable).every((n) => n.resolved),
+          url: `${pr.url}#note_${notes[0].id}`,
+          comments: notes.map((n) => ({ id: n.id, author: n.author?.username || n.author?.name, body: n.body, date: n.created_at })),
+        };
+      }).filter(Boolean);
+    },
+    reply: (f, pr, t, body) => request(f, 'POST', `${project(f)}/merge_requests/${pr.number}/discussions/${enc(t.id)}/notes`, { body }),
+    resolve: (f, pr, t, resolved) => request(f, 'PUT', `${project(f)}/merge_requests/${pr.number}/discussions/${enc(t.id)}?resolved=${resolved}`),
+    comment: (f, pr, body) => request(f, 'POST', `${project(f)}/merge_requests/${pr.number}/notes`, { body }),
+  },
+
+  azure: {
+    async list(f) {
+      const r = await request(f, 'GET', az(f, '/pullrequests?searchCriteria.status=all&$top=200'));
+      const strip = (ref) => String(ref || '').replace(/^refs\/heads\//, '');
+      return (r?.value || []).map((p) => ({
+        number: p.pullRequestId,
+        ref: `!${p.pullRequestId}`,
+        url: `${f.webUrl}/pullrequest/${p.pullRequestId}`,
+        title: p.title,
+        body: p.description || '',
+        state: p.status === 'completed' ? 'merged' : p.status === 'abandoned' ? 'closed' : p.isDraft ? 'draft' : 'open',
+        head: strip(p.sourceRefName),
+        base: strip(p.targetRefName),
+        sha: p.lastMergeSourceCommit?.commitId || null,
+        projectId: p.repository?.project?.id || null,
+        votes: (p.reviewers || []).map((x) => x.vote),
+      }));
+    },
+    async details(f, pr) {
+      const artifact = enc(`vstfs:///CodeReview/CodeReviewId/${pr.projectId}/${pr.number}`);
+      const [policies, statuses] = await Promise.all([
+        pr.projectId ? request(f, 'GET', `/${enc(f.project)}/_apis/policy/evaluations?artifactId=${artifact}&api-version=7.1-preview.1`).catch(() => null) : null,
+        request(f, 'GET', az(f, `/pullRequests/${pr.number}/statuses`)).catch(() => null),
+      ]);
+      const states = [
+        ...(policies?.value || []).filter((e) => ['Build', 'Status'].includes(e.configuration?.type?.displayName)).map((e) => AZ_POLICY[e.status]).filter(Boolean),
+        ...(statuses?.value || []).map((s) => AZ_STATUS[s.state]).filter(Boolean),
+      ];
+      const votes = pr.votes || [];
+      return {
+        checks: worst(states),
+        review: votes.some((v) => v < 0) ? 'changes_requested' : votes.some((v) => v > 0) ? 'approved' : null,
+      };
+    },
+    create: (f, { head, base, title, body, draft }) => request(f, 'POST', az(f, '/pullrequests'), {
+      sourceRefName: `refs/heads/${head}`, targetRefName: `refs/heads/${base}`, title, description: clipAzure(body), isDraft: !!draft,
+    }).then((p) => ({ number: p.pullRequestId, ref: `!${p.pullRequestId}`, url: `${f.webUrl}/pullrequest/${p.pullRequestId}` })),
+    update: (f, number, { base, body }) => request(f, 'PATCH', az(f, `/pullrequests/${number}`), {
+      ...(base ? { targetRefName: `refs/heads/${base}` } : {}), ...(body != null ? { description: clipAzure(body) } : {}),
+    }),
+    whoami: (f) => request(f, 'GET', '/_apis/connectionData?api-version=7.1-preview').then((d) => d?.authenticatedUser?.providerDisplayName || d?.authenticatedUser?.customDisplayName || 'unknown user'),
+
+    async threads(f, pr) {
+      const r = await request(f, 'GET', az(f, `/pullRequests/${pr.number}/threads`));
+      const OPEN = ['active', 'pending'];
+      const DONE = ['fixed', 'wontFix', 'closed', 'byDesign'];
+      return (r?.value || []).map((t) => {
+        if (t.isDeleted) return null;
+        const comments = (t.comments || []).filter((c) => !c.isDeleted && c.commentType !== 'system');
+        if (!comments.length) return null;
+        const ctx = t.threadContext;
+        const right = ctx?.rightFileStart?.line;
+        const left = ctx?.leftFileStart?.line;
+        const resolvable = OPEN.includes(t.status) || DONE.includes(t.status);
+        return {
+          id: t.id,
+          path: ctx?.filePath ? ctx.filePath.replace(/^\//, '') : null,
+          line: right ?? left ?? null,
+          side: right == null && left != null ? 'old' : 'new',
+          outdated: false,
+          resolvable,
+          resolved: DONE.includes(t.status),
+          url: `${pr.url}?discussionId=${t.id}`,
+          firstComment: comments[0].id,
+          comments: comments.map((c) => ({ id: c.id, author: c.author?.displayName, body: c.content, date: c.publishedDate })),
+        };
+      }).filter(Boolean);
+    },
+    reply: (f, pr, t, body) => request(f, 'POST', az(f, `/pullRequests/${pr.number}/threads/${t.id}/comments`), { content: body, parentCommentId: t.firstComment || 1, commentType: 1 }),
+    resolve: (f, pr, t, resolved) => request(f, 'PATCH', az(f, `/pullRequests/${pr.number}/threads/${t.id}`), { status: resolved ? 'fixed' : 'active' }),
+    comment: (f, pr, body) => request(f, 'POST', az(f, `/pullRequests/${pr.number}/threads`), { comments: [{ parentCommentId: 0, content: body, commentType: 1 }], status: 'active' }),
   },
 };
+
+// GitHub review threads need GraphQL (the REST API does not expose resolution state).
+const GH_THREADS = `query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){
+  reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine diffSide
+    comments(first:100){nodes{databaseId body author{login} createdAt url}}}}}}}`;
+
+Object.assign(providers.github, {
+  async threads(f, pr) {
+    const [owner, name] = f.repo.split('/');
+    const [data, issueComments] = await Promise.all([
+      graphql(f, GH_THREADS, { owner, name, number: pr.number }),
+      request(f, 'GET', `/repos/${f.repo}/issues/${pr.number}/comments?per_page=100`).catch(() => []),
+    ]);
+    const threads = (data?.repository?.pullRequest?.reviewThreads?.nodes || []).map((t) => ({
+      id: t.id,
+      path: t.path,
+      line: t.line ?? t.originalLine ?? null,
+      side: t.diffSide === 'LEFT' ? 'old' : 'new',
+      outdated: !!t.isOutdated,
+      resolvable: true,
+      resolved: !!t.isResolved,
+      url: t.comments.nodes[0]?.url || pr.url,
+      firstComment: t.comments.nodes[0]?.databaseId,
+      comments: t.comments.nodes.map((c) => ({ id: c.databaseId, author: c.author?.login, body: c.body, date: c.createdAt, url: c.url })),
+    }));
+    if (issueComments?.length) {
+      threads.push({
+        id: 'conversation',
+        path: null,
+        line: null,
+        side: 'new',
+        outdated: false,
+        resolvable: false,
+        resolved: false,
+        url: pr.url,
+        comments: issueComments.map((c) => ({ id: c.id, author: c.user?.login, body: c.body, date: c.created_at, url: c.html_url })),
+      });
+    }
+    return threads;
+  },
+  reply: (f, pr, t, body) => (t.id === 'conversation'
+    ? request(f, 'POST', `/repos/${f.repo}/issues/${pr.number}/comments`, { body })
+    : request(f, 'POST', `/repos/${f.repo}/pulls/${pr.number}/comments/${t.firstComment}/replies`, { body })),
+  resolve: (f, _pr, t, resolved) => graphql(f, `mutation($id:ID!){${resolved ? 'resolveReviewThread' : 'unresolveReviewThread'}(input:{threadId:$id}){thread{isResolved}}}`, { id: t.id }),
+  comment: (f, pr, body) => request(f, 'POST', `/repos/${f.repo}/issues/${pr.number}/comments`, { body }),
+});
 
 // ----- helpers ------------------------------------------------------------------------------
 
@@ -232,6 +482,25 @@ function humanize(branch) {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
+/** The PR opened from `branch` (open/draft preferred). Throws with a readable message otherwise. */
+async function prFor(cwd, branch) {
+  safeRef(branch, 'branch');
+  const f = await detectForge(cwd);
+  if (f.error) throw new Error(f.error);
+  if (!f.token) throw new Error(`No access token for ${f.host}. Add one under Settings → Code hosting.`);
+  const head = await remoteName(cwd, branch);
+  const pr = byBranch(await providers[f.type].list(f), [head])[head];
+  if (!pr) throw new Error(`No ${f.type === 'gitlab' ? 'merge request' : 'pull request'} found for ${branch}`);
+  return { f, pr };
+}
+
+async function threadFor(cwd, branch, threadId) {
+  const { f, pr } = await prFor(cwd, branch);
+  const thread = (await providers[f.type].threads(f, pr)).find((t) => String(t.id) === String(threadId));
+  if (!thread) throw new Error('That conversation no longer exists');
+  return { f, pr, thread };
+}
+
 // ----- RPC methods ------------------------------------------------------------------------------
 
 export const forgeMethods = {
@@ -261,14 +530,67 @@ export const forgeMethods = {
     }
     const found = byBranch(prs, Object.values(remoteNames));
     const result = {};
+    const api = providers[f.type];
     await Promise.all(branches.map(async (b) => {
       const pr = found[remoteNames[b]];
       if (!pr) return;
-      const { body, ...rest } = pr;
+      const { body, votes, projectId, ...rest } = pr;
       result[b] = rest;
-      if (pr.state === 'open' || pr.state === 'draft') Object.assign(result[b], await providers[f.type].details(f, pr).catch(() => ({})));
+      if (pr.state === 'open' || pr.state === 'draft') {
+        const [details, threads] = await Promise.all([
+          api.details(f, pr).catch(() => ({})),
+          api.threads ? api.threads(f, pr).catch(() => null) : null,
+        ]);
+        Object.assign(result[b], details);
+        if (threads) result[b].unresolved = threads.filter((t) => t.resolvable && !t.resolved).length;
+      }
     }));
     return { forge: publicInfo(f), prs: result };
+  },
+
+  /** Review threads of the PR for `branch`, plus what to diff locally. p: { branch } */
+  async prThreads(cwd, p) {
+    const { f, pr } = await prFor(cwd, p.branch);
+    const threads = await providers[f.type].threads(f, pr);
+    const localSha = (await git(cwd, ['rev-parse', '--verify', '-q', `refs/heads/${p.branch}`], { allowFail: true })).stdout.trim() || null;
+    const remoteBase = `${f.remote}/${pr.base}`;
+    const hasRemoteBase = (await git(cwd, ['rev-parse', '--verify', '-q', `refs/remotes/${remoteBase}`], { allowFail: true })).code === 0;
+    const { body, votes, projectId, ...prInfo } = pr;
+    return {
+      forge: publicInfo(f),
+      pr: { ...prInfo, body },
+      threads,
+      localSha,
+      diffBase: hasRemoteBase ? remoteBase : pr.base,
+      diffHead: p.branch,
+      headMatches: !pr.sha || !localSha || pr.sha === localSha,
+    };
+  },
+
+  /** p: { branch, threadId, body } */
+  async prReply(cwd, p) {
+    const body = String(p.body || '').trim();
+    if (!body) throw new Error('Write a reply first');
+    const { f, pr, thread } = await threadFor(cwd, p.branch, p.threadId);
+    await providers[f.type].reply(f, pr, thread, body);
+    return true;
+  },
+
+  /** p: { branch, threadId, resolved } */
+  async prResolve(cwd, p) {
+    const { f, pr, thread } = await threadFor(cwd, p.branch, p.threadId);
+    if (!thread.resolvable) throw new Error('This conversation cannot be resolved');
+    await providers[f.type].resolve(f, pr, thread, p.resolved !== false);
+    return true;
+  },
+
+  /** General comment on the PR. p: { branch, body } */
+  async prComment(cwd, p) {
+    const body = String(p.body || '').trim();
+    if (!body) throw new Error('Write a comment first');
+    const { f, pr } = await prFor(cwd, p.branch);
+    await providers[f.type].comment(f, pr, body);
+    return true;
   },
 
   /**
@@ -370,19 +692,24 @@ export const forgeAppMethods = {
     const store = await loadStore();
     return {
       hosts: Object.entries(store.forges || {}).map(([host, v]) => ({ host, type: v.type, apiUrl: v.apiUrl || null, hasToken: !!v.token })),
-      env: { github: !!(process.env.GITHUB_TOKEN || process.env.GH_TOKEN), gitlab: !!process.env.GITLAB_TOKEN },
+      env: {
+        github: !!(process.env.GITHUB_TOKEN || process.env.GH_TOKEN),
+        gitlab: !!process.env.GITLAB_TOKEN,
+        azure: !!(process.env.AZURE_DEVOPS_TOKEN || process.env.AZURE_DEVOPS_EXT_PAT),
+      },
     };
   },
 
   async forgeSave(p) {
     const host = String(p.host || '').trim().toLowerCase();
     if (!/^[a-z0-9.-]+(:\d+)?$/.test(host)) throw new Error('Enter a host name like github.com');
-    if (p.type && !['github', 'gitlab'].includes(p.type)) throw new Error('Type must be github or gitlab');
+    if (p.type && !['github', 'gitlab', 'azure'].includes(p.type)) throw new Error('Type must be github, gitlab or azure');
     const store = await loadStore();
     store.forges ||= {};
     const cur = store.forges[host] || {};
+    const guess = host.includes('gitlab') ? 'gitlab' : host === 'dev.azure.com' || host.endsWith('.visualstudio.com') ? 'azure' : 'github';
     store.forges[host] = {
-      type: p.type || cur.type || (host.includes('gitlab') ? 'gitlab' : 'github'),
+      type: p.type || cur.type || guess,
       ...(p.apiUrl ? { apiUrl: String(p.apiUrl).trim() } : cur.apiUrl ? { apiUrl: cur.apiUrl } : {}),
       ...(p.token ? { token: String(p.token).trim() } : cur.token ? { token: cur.token } : {}),
     };

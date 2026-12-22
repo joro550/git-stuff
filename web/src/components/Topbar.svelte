@@ -11,6 +11,7 @@
   import { undoLast } from '../lib/undo.js';
   import { THEMES, currentTheme, applyTheme } from '../lib/theme.js';
   import Badge from './Badge.svelte';
+  import NotificationBell from './NotificationBell.svelte';
 
   const ov = $derived(app.overview);
   const b = $derived(ov.status.branch);
@@ -121,5 +122,6 @@
   <button class="btn btn-ghost btn-sm btn-square" disabled={!ov.undo?.count}
     title={ov.undo?.count ? `Undo: ${ov.undo.label} (Ctrl+Z)` : 'Nothing to undo'} onclick={() => undoLast()}>↶</button>
   <button class="btn btn-ghost btn-sm btn-square" title="Refresh (R)" onclick={() => refreshAll()}>⟳</button>
+  <NotificationBell />
   <button class="btn btn-ghost btn-sm btn-square" title="Theme" onclick={themeMenu}>◐</button>
 </header>

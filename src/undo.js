@@ -61,6 +61,7 @@ export const UNDOABLE = {
   stackRemove: { label: (p) => `Remove ${p.branch} from stack` },
   stackSetParent: { label: (p) => `Stack ${p.branch} on ${p.parent}` },
   stackLand: { label: (p) => `Land ${p.branch}` },
+  absorbApply: { label: () => 'Fold changes into earlier commits', wt: true },
 };
 
 // ----- snapshots ------------------------------------------------------------------

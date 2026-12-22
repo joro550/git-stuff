@@ -16,6 +16,8 @@ FROM node:22-alpine
 RUN apk add --no-cache git git-lfs openssh-client gnupg tini ca-certificates \
  # Mounted repositories are owned by the host user, not the container user; trust them.
  && git config --system --add safe.directory '*' \
+ # Git LFS filters for every repository (large files are downloaded on checkout/pull).
+ && git lfs install --system --skip-repo \
  # Settings and a home folder that work for any --user (UID) the container is run as.
  && mkdir -p /data /repos \
  && chmod 0777 /data \
@@ -55,7 +57,7 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD node -e "fetch('http://127.0.0.1:' + (process.env.GITSTUFF_PORT || 4567) + '/healthz').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
 
 LABEL org.opencontainers.image.title="gitstuff" \
-      org.opencontainers.image.description="A web UI for Git: history, stacks, worktrees, file history player, undo and more" \
+      org.opencontainers.image.description="A web UI for Git: history, stacks, PR reviews (GitHub, GitLab, Azure DevOps), worktrees, file history player, undo and more" \
       org.opencontainers.image.licenses="MIT"
 
 ENTRYPOINT ["/sbin/tini", "--", "/usr/local/bin/gitstuff-entrypoint"]

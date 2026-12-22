@@ -76,7 +76,12 @@ hooks, credential helpers and SSH keys all apply.
 | **Commit actions** | Checkout, branch / tag here, cherry-pick, revert, reset (soft/mixed/keep/hard), merge, **visual interactive rebase** (pick / reword / edit / squash / fixup / drop / drag to reorder) |
 | **Branches** | Local & remote with upstream, ahead/behind, merged and "gone" status; checkout, create, rename, delete (local & remote), set/unset upstream, fast-forward without checkout, merge, rebase, compare; bulk-delete merged or gone branches |
 | **Stacks** | Branches built on top of each other (`main` → `branch1` → `branch2`). Parents are recorded automatically when you branch off a local branch. One **Sync** pulls each parent's changes up the whole stack (rebase or merge), optionally updating `main` from the remote first and force-pushing afterwards. Handles rewritten/amended parents without duplicate commits, pauses on conflicts and resumes after you continue, re-attaches branches when one is merged and removed |
-| **Pull requests** | Connect GitHub or GitLab (incl. self-hosted). **Submit** a stack: pushes every branch and opens/updates one PR/MR per branch targeting the branch below it, with a stack map in each description. The Stacks screen shows each PR's state, CI checks and review. When a PR is merged, **Land** retargets the PRs above it, deletes the branch, pulls `main` and syncs the rest of the stack |
+| **Absorb** | **⤵ Absorb** in Changes (or "Fold into earlier commit…" on a file) works out which earlier commit each uncommitted change belongs to, on this branch or a lower branch of the stack, and folds it in (`fixup!` + autosquash). You can change any choice first. The branches above are synced afterwards |
+| **Conflict preview** | Before a stack sync, merge or rebase, gitstuff shows which branches and files would conflict (via `git merge-tree`, nothing is touched). The Stacks screen marks branches whose sync would conflict |
+| **Notifications** | Recent repositories are fetched in the background (every 10 minutes by default). The 🔔 bell, the home dashboard and optional desktop notifications tell you when a branch has new commits on its remote, a stacked branch needs a sync, or a PR is approved, gets changes requested, gets new comments, fails or passes its checks, or is merged |
+| **PR review** | The **Review** screen shows a PR's changes with each review conversation under the line it is about. Reply, resolve or reopen, and add general comments, without leaving gitstuff. Unresolved counts show on the Stacks screen |
+| **Submodules & LFS** | List submodules with their state; download/update, update to the latest remote commit, check out another commit, sync URLs, add, remove, open in gitstuff. A changed submodule in Changes shows its new commits. Git LFS: set up, track/untrack patterns, see which files are downloaded, pull them; LFS images are previewed with their real content |
+| **Pull requests** | Connect GitHub, GitLab (incl. self-hosted) or **Azure DevOps** (cloud and Server). **Submit** a stack: pushes every branch and opens/updates one PR/MR per branch targeting the branch below it, with a stack map in each description. The Stacks screen shows each PR's state, CI checks and review. When a PR is merged, **Land** retargets the PRs above it, deletes the branch, pulls `main` and syncs the rest of the stack |
 | **Undo** | Ctrl+Z / ↶ / the Undo button on success toasts reverts the last operation: commits, amends, resets (even `--hard`), merges, rebases, stack syncs, branch create/delete/rename, tags, stash save/pop/drop, discards (incl. deleted untracked files) and staging. Refuses (or asks) if things moved on since. History in Activity |
 | **Conflict editor** | Three-pane view per conflict (current │ result │ incoming, plus base for diff3/zdiff3): use one side, both in either order, or edit the result; save with markers left for unresolved conflicts, or save & mark resolved. Labels explain what "ours"/"theirs" mean in merges vs rebases |
 | **Bisect** | Pick a bad and good commit (or right-click commits in History), then mark Good / Bad / Skip with a progress estimate, or run a test command (`npm test`) to find the first bad commit automatically |
@@ -122,14 +127,39 @@ asks before forcing. Remote effects (pushes, pull-request changes) are not undon
 
 The repository is detected from the `origin` remote. Add a token under Settings → Code hosting
 (stored in `~/.gitstuff.json`, readable only by you, never sent to the browser), or set `GITHUB_TOKEN` /
-`GH_TOKEN` / `GITLAB_TOKEN`. For unusual setups, override per repository:
+`GH_TOKEN` / `GITLAB_TOKEN` / `AZURE_DEVOPS_TOKEN` (or `AZURE_DEVOPS_EXT_PAT`). For unusual setups, override
+per repository:
 
 ```sh
-git config gitstuff.forge.type github          # or gitlab
+git config gitstuff.forge.type github          # or gitlab, azure
 git config gitstuff.forge.api https://github.example.com/api/v3
 git config gitstuff.forge.repo team/project
 git config gitstuff.forge.remote upstream
 ```
+
+### Azure DevOps
+
+Remotes on `dev.azure.com`, `*.visualstudio.com` (HTTPS or SSH) and Azure DevOps Server (`…/_git/repo`)
+are recognised automatically; the organisation, project and repository come from the URL.
+
+1. In Azure DevOps open **User settings → Personal access tokens** and create a token with the
+   **Code (Read & write)** scope (add **Code (Status)** if you want CI results).
+2. In gitstuff open **Settings → Code hosting**, enter host `dev.azure.com` (or `yourorg.visualstudio.com`,
+   or your server's name), type **Azure DevOps**, paste the token and press Save.
+
+Pull requests are shown as `!123`. Checks combine build/status policies and PR statuses; the review
+state comes from reviewer votes (approved / waiting for author or rejected). Descriptions are limited to
+4000 characters by Azure DevOps, so long ones are shortened, keeping the stack map. For an Azure DevOps
+Server collection URL that can't be derived from the remote, set
+`git config gitstuff.forge.api https://server/tfs/DefaultCollection` and `gitstuff.forge.repo Project/repo`.
+
+## Notifications
+
+While gitstuff runs it checks the repositories in your recent list every few minutes (Settings →
+Notifications: on/off, interval, whether to fetch). Background fetches never prompt for credentials
+(`GIT_TERMINAL_PROMPT=0`, SSH in batch mode), so repositories that need a password are skipped and
+listed under the bell. The first check after start-up only records the current state; later checks
+report what changed. Desktop notifications need permission from the browser (button in Settings).
 
 ## Security
 
