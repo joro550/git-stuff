@@ -1,15 +1,15 @@
 {
   "name": "git-stuff",
   "version": "1.0.0",
-  "description": "A local web UI for working with Git repositories (Node server, Svelte frontend)",
+  "description": "A local, zero-dependency web UI for working with Git repositories",
   "type": "module",
   "bin": {
     "gitstuff": "bin/gitstuff.js"
   },
   "scripts": {
     "start": "node bin/gitstuff.js",
-    "dev": "node scripts/dev.js",
-    "build": "vite build",
+    "build:css": "tailwindcss -i styles/app.css -o public/css/app.css --minify",
+    "watch:css": "tailwindcss -i styles/app.css -o public/css/app.css --watch",
     "test": "node --test \"test/*.test.js\""
   },
   "engines": {
@@ -17,11 +17,8 @@
   },
   "license": "MIT",
   "devDependencies": {
-    "@sveltejs/vite-plugin-svelte": "^7.3.3",
-    "@tailwindcss/vite": "^4.3.5",
+    "@tailwindcss/cli": "^4.3.5",
     "daisyui": "^5.8.3",
-    "svelte": "^5.61.1",
-    "tailwindcss": "^4.3.5",
-    "vite": "^8.4.4"
+    "tailwindcss": "^4.3.5"
   }
 }

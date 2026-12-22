@@ -4,13 +4,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { git, gitOut, safeRef, tokenize, getActivity, clearActivity } from './git.js';
-import { stackMethods, stackOverview, readStackConfig, setParent, reparentChildren, renameParent } from './stack.js';
-import { undoMethods, undoPeek } from './undo.js';
-import { bisectMethods } from './bisect.js';
-import { forgeMethods } from './forge.js';
-import { absorbMethods } from './absorb.js';
-import { predictMethods } from './predict.js';
-import { moduleMethods, lfsPointer } from './modules.js';
 import {
   FS, LOG_FORMAT, parseLog, parseStatus, parseBranches, BRANCH_FIELDS,
   parseWorktrees, parseBlame, parseNameStatusZ, parseNumstatZ, parseLsTree, parseRemotes,
@@ -138,8 +131,6 @@ async function showBlob(cwd, rev, file) {
 
 function blobResult(buf) {
   if (buf == null) return { missing: true };
-  const lfs = lfsPointer(buf);
-  if (lfs) return { lfs, size: lfs.size };
   if (isBinary(buf)) return { binary: true, size: buf.length };
   if (buf.length > MAX_TEXT) return { tooLarge: true, size: buf.length };
   return { content: buf.toString('utf8'), size: buf.length };
@@ -226,7 +217,7 @@ export const repoMethods = {
     const [top, gitDir, commonDirRaw] = revs.split('\n');
     const commonDir = path.resolve(top, commonDirRaw);
     const status = parseStatus(statusOut);
-    const [state, stack, undo] = await Promise.all([repoState(gitDir), stackOverview(cwd, status.branch.head), undoPeek(cwd)]);
+    const state = await repoState(gitDir);
     let headSubject = null;
     if (status.branch.oid) {
       headSubject = await gitOut(cwd, ['log', '-1', '--format=%s', 'HEAD']).catch(() => null);
@@ -239,8 +230,6 @@ export const repoMethods = {
       name: path.basename(top),
       status,
       state,
-      stack,
-      undo,
       headSubject,
       stashCount: stashOut.stdout.split('\n').filter(Boolean).length,
       remotes: remotesOut.split('\n').filter(Boolean),
@@ -261,12 +250,6 @@ export const repoMethods = {
     if (p.kind === 'conflicted') {
       const buf = await fsp.readFile(path.join(cwd, file)).catch(() => null);
       return { conflicted: true, ...blobResult(buf) };
-    }
-    if (bool(p.submodule)) {
-      // A submodule shows up as one "file" whose diff is just commit ids: summarise its commits instead.
-      const sum = await gitOut(cwd, ['diff', ...(p.kind === 'staged' ? ['--cached'] : []), '--submodule=log', '--', file]);
-      const st = await git(path.join(cwd, file), ['status', '--porcelain'], { allowFail: true });
-      return { submodule: { path: file, abs: path.join(cwd, file), summary: sum, dirty: st.code === 0 ? st.stdout.split('\n').filter(Boolean).length : null } };
     }
     const args = ['diff', '--no-ext-diff', ...wsArgs(p), '-M'];
     if (p.kind === 'staged') args.push('--cached');
@@ -407,12 +390,7 @@ export const repoMethods = {
       const r = await git(cwd, ['rev-parse', '--abbrev-ref', `${branch}@{upstream}`], { allowFail: true });
       if (r.code === 0) upstream = r.stdout.trim();
     }
-    if (upstream && !p.remote && !bool(p.setUpstream) && branch !== (await currentBranch(cwd))) {
-      // A plain `git push` only pushes the current branch, so name the target explicitly.
-      const remote = (await git(cwd, ['config', '--get', `branch.${branch}.remote`], { allowFail: true })).stdout.trim();
-      const merge = (await git(cwd, ['config', '--get', `branch.${branch}.merge`], { allowFail: true })).stdout.trim();
-      args.push(safeRef(remote, 'remote'), `${safeRef(branch, 'branch')}:${merge.replace(/^refs\/heads\//, '') || branch}`);
-    } else if (p.remote || !upstream || bool(p.setUpstream)) {
+    if (p.remote || !upstream || bool(p.setUpstream)) {
       if (!branch) throw new Error('Cannot push a detached HEAD without a target branch');
       const remote = p.remote || (await defaultRemote(cwd, branch));
       if (!remote) throw new Error('No remote configured. Add a remote first.');
@@ -434,11 +412,7 @@ export const repoMethods = {
     ]);
     const res = parseBranches(out);
     const merged = new Set(mergedOut.stdout.split('\n').filter(Boolean));
-    const { parents } = await readStackConfig(cwd);
-    for (const b of res.local) {
-      b.merged = merged.has(b.ref);
-      b.stackParent = parents[b.name] || null;
-    }
+    for (const b of res.local) b.merged = merged.has(b.ref);
     for (const b of res.remote) b.merged = merged.has(`refs/remotes/${b.name}`);
     res.head = head;
     return res;
@@ -447,16 +421,8 @@ export const repoMethods = {
   async createBranch(cwd, p) {
     const name = safeRef(p.name, 'branch name');
     const start = p.start ? safeRef(p.start, 'start point') : null;
-    // Resolve the parent before switching away from it.
-    const parent = start || (await currentBranch(cwd)) || null;
     if (bool(p.checkout)) await git(cwd, ['switch', '-c', name, ...(start ? [start] : []), ...(bool(p.noTrack) ? ['--no-track'] : [])]);
     else await git(cwd, ['branch', name, ...(start ? [start] : [])]);
-    // Remember the parent when branching off a local branch, so the stack can be synced later.
-    if (p.stack !== false) {
-      if (parent && parent !== name && (await git(cwd, ['rev-parse', '--verify', '-q', `refs/heads/${parent}`], { allowFail: true })).code === 0) {
-        await setParent(cwd, name, parent);
-      }
-    }
     return true;
   },
 
@@ -490,23 +456,7 @@ export const repoMethods = {
 
   async deleteBranch(cwd, p) {
     const names = paths(p.names || p.name).map((n) => safeRef(n, 'branch'));
-    // Re-point anything stacked on these branches to their parents before they disappear.
-    // (Done one at a time so -d can still refuse an unmerged branch without touching the others.)
-    for (const n of names) {
-      const before = await readStackConfig(cwd);
-      await reparentChildren(cwd, n);
-      const r = await git(cwd, ['branch', bool(p.force) ? '-D' : '-d', n], { allowFail: true });
-      if (r.code !== 0) {
-        // Restore the children's previous stack config.
-        for (const [child, parent] of Object.entries(before.parents)) {
-          if (parent === n) await git(cwd, ['config', '--local', `branch.${child}.gitstuff-parent`, parent]);
-        }
-        for (const [child, base] of Object.entries(before.bases)) {
-          if (before.parents[child] === n) await git(cwd, ['config', '--local', `branch.${child}.gitstuff-base`, base]);
-        }
-        throw new Error(r.stderr.trim());
-      }
-    }
+    await git(cwd, ['branch', bool(p.force) ? '-D' : '-d', ...names]);
     return true;
   },
 
@@ -518,10 +468,7 @@ export const repoMethods = {
   },
 
   async renameBranch(cwd, p) {
-    const oldName = safeRef(p.oldName, 'branch');
-    const newName = safeRef(p.newName, 'new name');
-    await git(cwd, ['branch', '-m', oldName, newName]);
-    await renameParent(cwd, oldName, newName);
+    await git(cwd, ['branch', '-m', safeRef(p.oldName, 'branch'), safeRef(p.newName, 'new name')]);
     return true;
   },
 
@@ -653,38 +600,6 @@ export const repoMethods = {
     const file = p.path;
     const [base, ours, theirs] = await Promise.all([1, 2, 3].map((n) => showBlob(cwd, `:${n}`, file)));
     return { base: blobResult(base), ours: blobResult(ours), theirs: blobResult(theirs) };
-  },
-
-  /** What "ours" and "theirs" mean right now (they swap meaning during a rebase). */
-  async conflictSides(cwd) {
-    const gitDir = (await gitOut(cwd, ['rev-parse', '--absolute-git-dir'])).trim();
-    const { op, detail } = await repoState(gitDir);
-    const name = async (rev) => {
-      if (!rev) return null;
-      const r = await git(cwd, ['name-rev', '--name-only', '--no-undefined', '--refs=refs/heads/*', rev], { allowFail: true });
-      return r.code === 0 ? r.stdout.trim() : rev.slice(0, 7);
-    };
-    const head = await currentBranch(cwd);
-    if (op === 'rebase') {
-      return {
-        op,
-        ours: { title: 'Upstream', sub: `the branch you are rebasing onto${detail?.onto ? ` (${await name(detail.onto)})` : ''}` },
-        theirs: { title: 'Your commit', sub: `being replayed${detail?.headName ? ` from ${detail.headName}` : ''}` },
-      };
-    }
-    if (op === 'merge') return { op, ours: { title: 'Current', sub: head || 'HEAD' }, theirs: { title: 'Incoming', sub: (await name(detail?.head)) || 'merged branch' } };
-    if (op === 'cherry-pick' || op === 'revert') return { op, ours: { title: 'Current', sub: head || 'HEAD' }, theirs: { title: op === 'revert' ? 'Reverted' : 'Picked commit', sub: detail?.head?.slice(0, 7) || '' } };
-    return { op, ours: { title: 'Ours', sub: head || 'HEAD' }, theirs: { title: 'Theirs', sub: 'stash or applied changes' } };
-  },
-
-  /** Write a resolved file from the conflict editor; optionally mark it resolved (git add). */
-  async saveFile(cwd, p) {
-    if (!p.path || typeof p.content !== 'string') throw new Error('Missing path or content');
-    const abs = await ensureInsideRepo(cwd, p.path);
-    if (!abs.toLowerCase().startsWith(path.resolve(cwd).toLowerCase() + path.sep)) throw new Error('Path is outside of the repository');
-    await fsp.writeFile(abs, p.content);
-    if (bool(p.markResolved)) await git(cwd, ['add', '--', p.path]);
-    return true;
   },
 
   async reset(cwd, p) {
@@ -1111,9 +1026,6 @@ export const repoMethods = {
     args.push(target);
     if (p.ref) args.push(safeRef(p.ref));
     const r = await git(cwd, args);
-    if (p.newBranch && p.ref && p.stack !== false && (await git(cwd, ['rev-parse', '--verify', '-q', `refs/heads/${p.ref}`], { allowFail: true })).code === 0) {
-      await setParent(cwd, p.newBranch, p.ref);
-    }
     return { path: target, output: (r.stdout + r.stderr).trim() };
   },
 
@@ -1257,13 +1169,5 @@ export const repoMethods = {
     }
     return { refs };
   },
-
-  ...stackMethods,
-  ...undoMethods,
-  ...bisectMethods,
-  ...forgeMethods,
-  ...absorbMethods,
-  ...predictMethods,
-  ...moduleMethods,
 };
 

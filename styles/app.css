@@ -1,0 +1,153 @@
+/*
+ * Source stylesheet: Tailwind CSS v4 + daisyUI v5.
+ * Build with `npm run build:css` -> public/css/app.css (committed, so running the app needs no build step).
+ */
+@import "tailwindcss" source(none);
+@source "../public/index.html";
+@source "../public/js";
+
+@plugin "daisyui" {
+  /* Keep in sync with THEMES in public/js/app.js */
+  themes: dark --default, light, dim, night, nord, dracula, sunset, business, synthwave, coffee, corporate, emerald, winter, cupcake;
+  logs: false;
+}
+
+@theme {
+  --font-mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+}
+
+@layer base {
+  html, body { @apply h-full overflow-hidden; }
+  body { @apply text-[13px] leading-snug bg-base-100 text-base-content; }
+  body.busy { cursor: progress; }
+  body.dragging { @apply cursor-col-resize select-none; }
+  body.no-repo #sidebar, body.no-repo #topbar { @apply hidden; }
+  code, pre { @apply font-mono text-xs; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: color-mix(in oklab, var(--color-base-content) 20%, transparent); border-radius: 5px; border: 2px solid transparent; background-clip: content-box; }
+  ::-webkit-scrollbar-track { background: transparent; }
+}
+
+@layer components {
+  /* ---------- shell ---------- */
+  .view { @apply flex flex-1 flex-col min-h-0; }
+  .pane { @apply flex flex-1 flex-col min-h-0 min-w-0; }
+  .pane-scroll { @apply flex-1 min-h-0 min-w-0 overflow-auto; }
+  .pane-toolbar { @apply flex shrink-0 items-center gap-2 px-3 py-1.5 min-h-11 border-b border-base-300 bg-base-200; }
+  .empty-state { @apply flex flex-col items-center gap-1 px-5 py-10 text-center text-base-content/60; }
+  .sha { @apply font-mono text-xs text-primary; }
+  .file-dir { @apply text-xs text-base-content/40; }
+
+  /* ---------- split panes ---------- */
+  .split { @apply flex flex-1 min-h-0 min-w-0; }
+  .split-a { @apply flex flex-col flex-none min-w-0 overflow-hidden; }
+  .split-b { @apply flex flex-col flex-1 min-w-0 overflow-hidden; }
+  .split-handle { @apply w-1 flex-none cursor-col-resize bg-base-300 transition-colors hover:bg-primary; }
+
+  /* ---------- list rows ---------- */
+  .lrow { @apply flex items-center gap-2 px-3 py-1.5 border-b border-base-300 cursor-pointer hover:bg-base-content/5; }
+  .lrow.active { @apply bg-primary/15; }
+  .file-row { @apply flex items-center gap-1.5 px-2.5 py-0.5 min-h-7 cursor-pointer select-none hover:bg-base-content/5; }
+  .file-row.active { @apply bg-primary/15; }
+  .file-row.multi { @apply bg-primary/15 shadow-[inset_2px_0_0_var(--color-primary)]; }
+  .row-actions { @apply flex gap-0.5 opacity-0; }
+  .lrow:hover .row-actions, .file-row:hover .row-actions, .file-row.active .row-actions { @apply opacity-100; }
+  .section-head { @apply sticky top-0 z-[1] flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold uppercase tracking-wide text-base-content/60 bg-base-200 border-b border-base-300; }
+
+  /* status letter chips (M, A, D, R, U...) */
+  .st { @apply inline-flex size-4 flex-none items-center justify-center rounded-sm font-mono text-[10px] font-bold; }
+  .st-M { @apply bg-warning/20 text-warning; }
+  .st-A, .st-U { @apply bg-success/20 text-success; }
+  .st-D { @apply bg-error/20 text-error; }
+  .st-R, .st-C { @apply bg-info/20 text-info; }
+  .st-T { @apply bg-base-300 text-base-content/70; }
+
+  /* ---------- context menu ---------- */
+  .ctx-menu { @apply fixed z-[1000] min-w-56 max-w-md max-h-[80vh] overflow-auto; }
+
+  /* ---------- commit graph & list ---------- */
+  .commit-row { @apply flex h-7 items-center gap-2 pr-3 whitespace-nowrap cursor-pointer hover:bg-base-content/5; }
+  .commit-row.active { @apply bg-primary/15; }
+  .commit-row.merge .subj { @apply text-base-content/60; }
+  .graph path { fill: none; stroke-width: 2; }
+  .graph circle.head { fill: var(--color-base-100); }
+
+  .cf-item { @apply border-b border-base-300; }
+  .cf-row { @apply sticky top-11 z-[1] flex items-center gap-2 px-3 py-1.5 cursor-pointer bg-base-100 hover:bg-base-200; }
+  .cf-item.open > .cf-row { @apply bg-base-200 border-b border-base-300; }
+  .caret { @apply inline-block w-3 text-base-content/40 transition-transform; }
+  .cf-item.open .caret { @apply rotate-90; }
+  .statbar { @apply inline-flex gap-px; }
+  .statbar i { @apply inline-block size-[7px] bg-base-300; }
+  .statbar i.a { @apply bg-success; }
+  .statbar i.d { @apply bg-error; }
+
+  /* ---------- diff tables ---------- */
+  .diffview { @apply font-mono text-xs; }
+  .diffview .diff-file + .diff-file { @apply border-t border-base-300; }
+  .diff-table { @apply w-full table-fixed border-collapse; }
+  .diff-table td { @apply px-2 align-top leading-[19px]; }
+  .diff-table td.ln { @apply w-12 px-1.5 text-right text-[11px] text-base-content/40 select-none bg-base-200 border-r border-base-300; }
+  .diff-single .diff-table td.ln { @apply w-14; }
+  .diff-table td.ln.sel { @apply cursor-pointer hover:bg-primary/20 hover:text-primary; }
+  .diff-table td.code { @apply whitespace-pre-wrap break-all [tab-size:4]; }
+  .diff-table .sign { @apply inline-block w-3.5 text-base-content/40 select-none; }
+  .diff-table tr.add td, .diff-table td.code.add { background: color-mix(in oklab, var(--color-success) 14%, transparent); }
+  .diff-table tr.del td, .diff-table td.code.del { background: color-mix(in oklab, var(--color-error) 13%, transparent); }
+  .diff-table tr.add .sign { @apply text-success; }
+  .diff-table tr.del .sign { @apply text-error; }
+  .diff-table tr.add mark, .diff-table td.code.add mark { background: color-mix(in oklab, var(--color-success) 40%, transparent); color: inherit; @apply rounded-sm; }
+  .diff-table tr.del mark, .diff-table td.code.del mark { background: color-mix(in oklab, var(--color-error) 40%, transparent); color: inherit; @apply rounded-sm; }
+  .diff-table .empty-cell { @apply bg-base-200!; }
+  .diff-table tr.nonl td { @apply italic text-base-content/40; }
+  .diff-table tr.selected td { @apply shadow-[inset_3px_0_0_var(--color-primary)] brightness-125; }
+  .diff-table tr.folded { @apply hidden; }
+  .diff-table tr.fold-row td { @apply cursor-pointer bg-primary/10 py-0.5 text-center font-sans text-xs text-primary; }
+  .diff-table tr.hunk-row td { @apply bg-base-300/60 px-2 py-1 text-base-content/60; }
+  .diff-table tr.hl td { @apply bg-warning/20!; }
+  .diff-table mark { @apply bg-warning/30 text-inherit; }
+  .diff-file-header { @apply px-3 py-1.5 font-semibold bg-base-200 border-b border-base-300; }
+
+  /* conflicts */
+  .conflict-view tr.marker td { @apply font-bold bg-base-300 text-base-content/70; }
+  .cf-ours, .conflict-view tr.cf-ours td { @apply bg-info/15; }
+  .cf-theirs, .conflict-view tr.cf-theirs td { @apply bg-secondary/20; }
+  .conflict-view tr.cf-base td { @apply bg-base-200; }
+
+  /* images */
+  .checker { background: repeating-conic-gradient(var(--color-base-300) 0% 25%, var(--color-base-100) 0% 50%) 50% / 16px 16px; }
+
+  /* ---------- blame ---------- */
+  .blame td.blame-info {
+    @apply w-64 truncate bg-base-200 font-sans text-[11.5px] text-base-content/70;
+    border-right: 3px solid color-mix(in oklab, var(--color-primary) calc(var(--age) * 100%), var(--color-base-300));
+  }
+  .blame tr.b-first td { @apply border-t border-base-300; }
+  .b-sha { @apply cursor-pointer font-mono text-primary hover:underline; }
+
+  /* ---------- tree ---------- */
+  .tree-item { @apply cursor-pointer truncate px-2 py-0.5 hover:bg-base-content/5; }
+  .tree-item.active { @apply bg-primary/15; }
+
+  /* ---------- file history player ---------- */
+  .ptimeline { @apply relative mx-2 mt-0.5 h-2.5; }
+  .ptimeline .tick { @apply absolute top-0 -ml-px h-2 w-[3px] cursor-pointer rounded-[1px] bg-base-content/30; }
+  .ptimeline .tick-A { @apply bg-success; }
+  .ptimeline .tick-D { @apply bg-error; }
+  .ptimeline .tick-R { @apply bg-info; }
+  .ptimeline .tick.on { @apply h-2.5 w-1 bg-primary; }
+
+  /* ---------- interactive rebase ---------- */
+  .rebase-row { @apply flex items-center gap-2 rounded-field border border-base-300 bg-base-100 px-2 py-1; }
+  .rebase-row.dragging { @apply opacity-40; }
+  .rebase-row.act-drop { @apply opacity-50; }
+  .rebase-row.act-squash, .rebase-row.act-fixup { @apply ml-6 border-dashed; }
+  .rebase-row.act-reword { @apply border-primary; }
+  .rebase-row.act-edit { @apply border-warning; }
+
+  /* ---------- insights ---------- */
+  .bar-col { @apply relative flex h-full flex-1 flex-col justify-end; }
+  .bar-col .bar { @apply min-h-px rounded-t-sm bg-primary; }
+  .bar-col:hover .bar { @apply brightness-125; }
+  .hm-cell { @apply size-[18px] flex-none rounded-sm bg-success; }
+}

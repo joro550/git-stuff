@@ -6,8 +6,10 @@ import path from 'node:path';
 import { git } from '../src/git.js';
 import { repoMethods as m } from '../src/repo.js';
 
-// diff.js is part of the Svelte frontend but has no DOM access at import time.
-const { parseDiff, buildPatch } = await import('../web/src/lib/diff.js');
+// diff.js lives in the browser bundle; stub the few DOM globals touched at import time.
+globalThis.document ??= { addEventListener() {} };
+globalThis.window ??= { addEventListener() {} };
+const { parseDiff, buildPatch } = await import('../public/js/diff.js');
 
 let dir;
 const write = (c) => fs.writeFileSync(path.join(dir, 'f.txt'), c);

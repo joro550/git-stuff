@@ -3,12 +3,22 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { git, gitOut, safeRef } from './git.js';
-import { loadStore as loadState, saveStore as saveState } from './store.js';
+
+const STATE_FILE = path.join(os.homedir(), '.gitstuff.json');
+
+async function loadState() {
+  try {
+    return JSON.parse(await fsp.readFile(STATE_FILE, 'utf8'));
+  } catch {
+    return { recent: [], settings: {} };
+  }
+}
+
+async function saveState(state) {
+  await fsp.writeFile(STATE_FILE, JSON.stringify(state, null, 2));
+}
 
 const knownRepos = new Map();
-
-/** Default folder for browsing and cloning (GITSTUFF_WORKSPACE, e.g. /repos in Docker). */
-export const workspaceDir = () => process.env.GITSTUFF_WORKSPACE || os.homedir();
 
 /** Resolve any path inside a repository to its top-level directory. */
 export async function resolveRepo(dir) {
@@ -70,7 +80,7 @@ export const appMethods = {
   },
 
   async listDir(p) {
-    const dir = path.resolve(p.path || workspaceDir());
+    const dir = path.resolve(p.path || os.homedir());
     const entries = await fsp.readdir(dir, { withFileTypes: true });
     const dirs = [];
     for (const e of entries) {
@@ -84,7 +94,7 @@ export const appMethods = {
       path: dir,
       parent: parent !== dir ? parent : null,
       isRepo: fs.existsSync(path.join(dir, '.git')),
-      home: workspaceDir(),
+      home: os.homedir(),
       drives: process.platform === 'win32' ? windowsDrives() : [],
       sep: path.sep,
       dirs,
@@ -102,7 +112,7 @@ export const appMethods = {
 
   async cloneRepo(p) {
     const url = safeRef(p.url, 'url');
-    const parent = path.resolve(p.parent || workspaceDir());
+    const parent = path.resolve(p.parent || os.homedir());
     await fsp.mkdir(parent, { recursive: true });
     const name = p.name || path.basename(url).replace(/\.git$/, '');
     const args = ['clone', '--progress'];

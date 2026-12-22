@@ -63,9 +63,6 @@ export function git(cwd, args, opts = {}) {
       GIT_TERMINAL_PROMPT: '0', // never hang waiting for credentials on a tty
       GIT_EDITOR: 'true', // never open an interactive editor
       GIT_PAGER: 'cat',
-      // Read-only commands (status, diff) must not rewrite .git/index: that would wake the file
-      // watcher and cause refresh loops, and it races with git commands run by the user.
-      GIT_OPTIONAL_LOCKS: '0',
       ...(opts.env || {}),
     };
     let child;
