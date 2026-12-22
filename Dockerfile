@@ -1,7 +1,10 @@
 # syntax=docker/dockerfile:1
 
 # ---- build the Svelte frontend ---------------------------------------------------------------
-FROM node:22-alpine AS build
+# The output (HTML/JS/CSS) is the same for every CPU, so always build it natively on the build
+# machine. Running npm/Node under QEMU emulation for other platforms (e.g. linux/arm64 on an
+# amd64 CI runner) is slow and can crash with "Illegal instruction".
+FROM --platform=$BUILDPLATFORM node:22-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
