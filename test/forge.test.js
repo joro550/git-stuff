@@ -403,12 +403,26 @@ test('Docker PR resolution fetches the exact head and rejects a stale selection'
     }];
     const result = await m.prDockerHead(r.dir, { number: 1, sha });
     assert.equal(result.sha, sha);
+    assert.equal(result.baseSha, fake.prs[0].base.sha);
     assert.equal(await r.g('rev-parse', 'refs/remotes/origin/b1'), sha);
     await assert.rejects(m.prDockerHead(r.dir, { number: 1, sha: 'stale' }), /changed/);
   } finally {
     r.cleanup();
     fs.rmSync(temp, { recursive: true, force: true });
   }
+});
+
+test('PR verification resolves GitLab base metadata when list results omit it', async () => {
+  const r = await makeRepo('gitlab');
+  try {
+    const sha = await r.g('rev-parse', 'b1');
+    fake.prs = [{ iid: 1, title: 'Verify', state: 'opened', web_url: 'https://gitlab.test/mr/1',
+      source_branch: 'b1', target_branch: 'main', sha }];
+    const result = await m.prDockerHead(r.dir, { number: 1, sha, includeBase: true });
+    assert.equal(result.sha, sha);
+    assert.equal(result.baseSha, 'base-sha');
+    assert.equal(result.forge.type, 'gitlab');
+  } finally { r.cleanup(); }
 });
 
 test('release notes and confirmed publishing use the exact target across providers', async () => {

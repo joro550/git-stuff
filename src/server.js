@@ -11,8 +11,11 @@ import { notifyAppMethods, serveNotifications } from './notify.js';
 import { withUndo } from './undo.js';
 import { dashboardAppMethods } from './dashboard.js';
 import { serveDockerLogs } from './docker-logs.js';
+import { dockerMethods } from './docker-runner.js';
+import { createPrVerificationMethods } from './pr-verification.js';
 
 Object.assign(repoMethods, forgeMethods);
+Object.assign(repoMethods, createPrVerificationMethods({ resolveHead: forgeMethods.prDockerHead, docker: dockerMethods }));
 Object.assign(appMethods, forgeAppMethods);
 Object.assign(appMethods, notifyAppMethods);
 Object.assign(appMethods, dashboardAppMethods);

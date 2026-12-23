@@ -27,6 +27,7 @@
   import ReviewUpdates from '../components/ReviewUpdates.svelte';
   import Reviewers from '../components/Reviewers.svelte';
   import ReviewImpact from '../components/ReviewImpact.svelte';
+  import ReviewVerification from '../components/ReviewVerification.svelte';
   import { modal } from '../lib/ui.svelte.js';
 
   let { params } = $props();
@@ -928,6 +929,9 @@
               <span>Fork pull request</span>
             {/if}
           </div>
+          {#key `${app.repo}:${number}`}
+            <ReviewVerification repo={app.repo} {number} head={data.pr.sha} base={data.pr.baseSha} diffHead={data.diffHeadSha} baseMatches={data.baseMatches} forge={data.forge} />
+          {/key}
           <div class="lrow {active === null ? 'active' : ''}" role="button" tabindex="-1" onclick={showGeneral}>
             <span>💬</span>
             <span class="flex-1">Conversation & other comments</span>

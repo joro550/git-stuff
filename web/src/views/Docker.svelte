@@ -3,6 +3,7 @@
   import { api } from '../lib/api.js';
   import { app } from '../lib/state.svelte.js';
   import { refNames } from '../lib/actions.js';
+  import { parseDockerPorts } from '../lib/docker-ports.js';
   import { confirmDialog, toast } from '../lib/ui.svelte.js';
   import ErrorBox from '../components/ErrorBox.svelte';
   import DockerResources from '../components/DockerResources.svelte';
@@ -173,18 +174,6 @@
     prLabel = pr ? `${pr.ref} ${pr.title}` : '';
   }
 
-  function parsePorts() {
-    if (!ports.trim()) return [];
-    return ports.split(',').map((entry) => {
-      const match = /^\s*(auto|\d{1,5}):(\d{1,5})\s*$/i.exec(entry);
-      if (!match) throw new Error('Use host:container pairs separated by commas, e.g. auto:3000');
-      const host = match[1].toLowerCase() === 'auto' ? 0 : Number(match[1]);
-      const container = Number(match[2]);
-      if (host < 0 || host > 65535 || container < 1 || container > 65535) throw new Error('Ports must be between 1 and 65535, or use auto for a host port');
-      return { host, container };
-    });
-  }
-
   function parseEnvironment() {
     const vars = environment.split(/\r?\n/).filter((line) => line.trim() && !line.trimStart().startsWith('#')).map((line) => {
       const match = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(line);
@@ -229,7 +218,7 @@
     error = null;
     busy = true;
     try {
-      const mappings = mode === 'single' ? parsePorts() : [];
+      const mappings = mode === 'single' ? parseDockerPorts(ports) : [];
       const variables = parseEnvironment();
       const dockerfile = template;
       if ((mode === 'single' || primary.trim()) && !dockerfile.trim()) throw new Error('Enter a Dockerfile template');

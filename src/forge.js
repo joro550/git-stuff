@@ -881,6 +881,11 @@ export const forgeMethods = {
     const { f, pr } = await prFor(cwd, p);
     if (!pr.sha || !/^[a-f0-9]{40,64}$/i.test(pr.sha)) throw new Error('The pull request head commit is unavailable');
     if (p.sha !== pr.sha) throw new Error('The pull request head changed. Reload the pull request before running it.');
+    if (p.includeBase && f.type === 'gitlab' && !pr.baseSha) {
+      const mr = await request(f, 'GET', `${project(f)}/merge_requests/${pr.number}`);
+      if (mr?.sha !== pr.sha) throw new Error('The pull request head changed. Reload the pull request before running it.');
+      pr.baseSha = mr?.diff_refs?.start_sha || null;
+    }
     let local = await refSha(cwd, pr.sha);
     if (!local) {
       const ref = pr.fork
@@ -889,7 +894,8 @@ export const forgeMethods = {
       local = ref && await refSha(cwd, ref);
     }
     if (local !== pr.sha) throw new Error(`Could not fetch the exact head of ${pr.ref}. Fetch it and reload the pull request.`);
-    return { sha: pr.sha, ref: pr.ref };
+    const identity = { type: f.type, apiUrl: f.apiUrl, repo: f.repo, project: f.project || null };
+    return { sha: pr.sha, ref: pr.ref, baseSha: pr.baseSha || null, ...(p.includeBase ? { forge: identity } : {}) };
   },
   async forgeInfo(cwd) {
     return publicInfo(await detectForge(cwd));

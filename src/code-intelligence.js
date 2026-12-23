@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import rpc from 'vscode-jsonrpc/node.js';
 import { git, gitOut, safeRef } from './git.js';
+import { likelyTest } from './test-paths.js';
 
 const require = createRequire(import.meta.url);
 const MAX_FILE = 2 * 1024 * 1024;
@@ -205,12 +206,6 @@ async function isAngularProject(root, file) {
     dir = path.dirname(dir);
   }
   return false;
-}
-
-function likelyTest(file) {
-  return /(^|\/)(__tests__|tests?|specs?)(\/|$)/i.test(file)
-    || /(?:^|\/)test_[^/]+\.py$/i.test(file)
-    || /(?:^|\/)[^/]+(?:[._-](?:test|tests|spec)|Tests?)\.(?:[cm]?[jt]sx?|py|cs)$/i.test(file);
 }
 
 async function hierarchy(connection, uri, position, root, operation) {

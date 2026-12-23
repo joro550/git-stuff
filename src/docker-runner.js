@@ -52,7 +52,7 @@ function contextStream(template, archive, name) {
   })());
 }
 
-export function executeDocker(command, args, { cwd, env, input, onOutput = null, timeout = 120000 } = {}) {
+export function executeDocker(command, args, { cwd, env, input, onOutput = null, timeout = 120000, allowExit = false } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { cwd, env, windowsHide: true, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
     let output = '';
@@ -86,13 +86,13 @@ export function executeDocker(command, args, { cwd, env, input, onOutput = null,
       if (timedOut) return reject(new Error(`${command} timed out; Docker may still be processing the request`));
       if (inputError) return reject(inputError);
       if (tooLarge) return reject(new Error(`${command} output exceeded 1 MiB`));
-      if (code !== 0) return reject(new Error(`${command} failed (${signal || `exit ${code}`}): ${output.trim().slice(-4000)}`));
-      resolve(output);
+      if (signal || code === null || (code !== 0 && !allowExit)) return reject(new Error(`${command} failed (${signal || `exit ${code}`}): ${output.trim().slice(-4000)}`));
+      resolve(allowExit ? { code, output } : output);
     });
   });
 }
 
-function parsePorts(value) {
+export function parsePorts(value) {
   if (!Array.isArray(value) || value.length > 20) throw new Error('Provide at most 20 port mappings');
   const seen = new Set();
   return value.map((mapping) => {

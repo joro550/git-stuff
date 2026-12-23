@@ -81,6 +81,30 @@ the authority on merge policies. Some checks or build details may be unavailable
 or provider limits. GitLab request-changes uses its GraphQL API; GitLab and Azure post the explanatory
 comment before setting the review state and report if that second step fails.
 
+### Verify a pull request locally
+
+In the PR's file list, configure **PR verification** with a Dockerfile template, a test command and
+optional localhost port mappings. You can copy an existing saved Docker template. Settings are saved
+per repository in this browser; never put secrets in them. After setup, **Verify PR** confirms the
+operation, verifies and, if necessary, fetches the exact PR head, builds it with Docker, starts a
+container and runs the command inside it using `/bin/sh -lc`. The image must contain `/bin/sh`, test
+dependencies and a startup command that remains running. The container is left for inspection in
+the Docker view, including if tests fail.
+
+The panel shows the verified commit, command exit status, build output, test output and recent
+container logs alongside the diff. Output is bounded and may contain secrets. Results are held in
+server memory, survive navigation and may be evicted; they are lost after restart. A changed or unverifiable PR head or
+base is flagged. The pass status only means that the configured command returned zero; it is not a
+CI check, proof of coverage, approval or merge decision. Test suggestions are changed test files
+and test filenames matching changed source filenames at the PR head, not coverage or a complete
+dependency analysis. Missing PR base commits and other analysis failures are reported.
+
+Docker must be available to the server. The snapshot and template may be sent to a remote daemon;
+building and running can use the network and execute arbitrary code. Review and trust the PR,
+template and command before confirming. The test command times out after ten minutes; Docker may
+leave it running inside the retained container after timeout. See **Run a revision in Docker** for
+snapshot, port and security limitations.
+
 For connection problems, Settings → Code hosting → Network diagnostics tests reachability without
 the token and offers VPN, DNS, TLS and proxy hints. It does not test authentication or configure a
 proxy, and may not see system VPN or proxy settings.
