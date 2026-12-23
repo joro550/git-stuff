@@ -73,11 +73,29 @@ Install [Wasmtime](https://wasmtime.dev/) version 52 or newer on the server's PA
 The confirmation identifies the repository, revision and selected file. Only that file's complete
 content (at most 64 KiB) is sent via stdin; changed files must be reopened. Plugins do not edit files.
 
-Two bundled, working examples are provided: **Angular: review bypassSecurityTrustHtml** flags lines
+Bundled, working examples include **Angular: review bypassSecurityTrustHtml**, which flags lines
 containing `bypassSecurityTrustHtml`, and **TypeScript: review @ts-ignore** flags lines containing
 `@ts-ignore`. These are deliberately simple lexical checks: comments and strings may be flagged,
 and neither verifies safety or understands Angular or TypeScript syntax. Their readable WebAssembly
 text generator is `scripts/build-wasi-examples.js`; run `npm run build:plugins` after modifying it.
+
+Four additional checks flag subscription calls, TypeScript `any` / double assertions / possible
+non-null assertions, debug leftovers (`console.log`, `debugger` and focused tests), and switches
+without a default or recognized `assertNever` / `satisfies never` check. They skip comments and
+quoted strings but are lexical heuristics, not parsers or type-aware analysis: template
+interpolations and some syntax can be missed, and regex literals, identifiers and valid exhaustive
+switches may cause false positives. Subscription warnings do not prove a leak. Their AssemblyScript
+source is in `examples/plugins`; `npm run build:plugins` rebuilds all examples.
+
+Use **Files → WASI scan** to choose any of those four checks and run them on the current repository
+at the displayed revision, without opening each file. Subscription and debug checks scan JS/TS;
+the type and switch checks scan TypeScript only. Each batch considers up to 200 matching tracked
+or non-ignored untracked files, 64 KiB each, 8 MiB total, a 60-second processing budget and 1,000
+findings. Choose **Scan next files** to continue; each confirmed batch replaces the previous
+results. Slow Git or file reads may exceed the processing budget.
+Skipped files, plugin failures and truncated results are reported. Working-tree content can change
+during a scan; historical revisions are pinned. Closing the dialog does not stop a running scan.
+Each run requires confirmation because the selected files are sent to the plugins.
 
 Install another core WASI preview 1 `.wasm` file with **Install .wasm**, specifying its absolute
 local path. The registry stores the path and hash in `~/.gitstuff-plugins.json` (or under

@@ -20,7 +20,7 @@ import { duplicateCode } from './duplicate-code.js';
 import { runCpuProfile } from './cpu-profile.js';
 import { structuralSearch } from './structural-search.js';
 import { buildSearchIndex, searchIndexStatus, clearSearchIndex } from './search-index.js';
-import { runWasiPlugin } from './wasi-plugins.js';
+import { runWasiPlugin, scanWasiRepository } from './wasi-plugins.js';
 import { startExecution, executionStatus, controlExecution } from './execution-visualizer.js';
 import { fileCoverage } from './coverage.js';
 import { angularAccessibility, runProjectTests } from './project-tools.js';
@@ -885,6 +885,7 @@ export const repoMethods = {
   searchIndexStatus,
   clearSearchIndex,
   runWasiPlugin,
+  scanWasiRepository,
   startExecution,
   executionStatus,
   controlExecution,

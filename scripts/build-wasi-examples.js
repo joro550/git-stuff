@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import wabtFactory from 'wabt';
+import { main as compile } from 'assemblyscript/asc';
 
 const output = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'examples', 'plugins');
 const examples = [
@@ -84,4 +85,12 @@ for (const [name, pattern, message] of examples) {
   module.validate();
   await fs.writeFile(path.join(output, `${name}.wasm`), Buffer.from(module.toBinary({}).buffer));
   module.destroy();
+}
+for (const name of ['angular-subscriptions', 'typescript-unsafe', 'typescript-debug', 'typescript-switch']) {
+  const result = await compile([
+    path.join(output, `${name}.ts`), '--outFile', path.join(output, `${name}.wasm`),
+    '--runtime', 'stub', '--optimize', '--noAssert', '--baseDir', path.resolve(import.meta.dirname, '..'),
+    '--use', 'abort=examples/plugins/checks/pluginAbort',
+  ]);
+  if (result.error) throw new Error(result.stderr.toString());
 }

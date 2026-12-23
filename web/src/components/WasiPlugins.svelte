@@ -81,7 +81,7 @@
 <button class="btn btn-xs" onclick={toggle}>WASI plugins</button>
 {#if expanded}
   <div class="w-full mt-2 rounded-box border border-base-300 p-2">
-    <p class="opacity-70">Requires Wasmtime 52+ on PATH. The bundled Angular and TypeScript examples are simple text checks, not parsers, and can report false positives. Plugins do not edit files.</p>
+    <p class="opacity-70">Requires Wasmtime 52+ on PATH. The bundled Angular and TypeScript checks are lexical heuristics, not parsers, and can miss issues or report false positives. Plugins do not edit files.</p>
     <div class="flex flex-wrap gap-1 mt-1">
       <select class="select select-xs" aria-label="WASI plugin" bind:value={selected} disabled={busy}>
         {#each plugins as plugin (plugin.id)}<option value={plugin.id}>{plugin.name}</option>{/each}

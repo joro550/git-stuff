@@ -6,7 +6,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import wabtFactory from 'wabt';
 import { git } from '../src/git.js';
-import { installWasiPlugin, listWasiPlugins, removeWasiPlugin, runWasiPlugin } from '../src/wasi-plugins.js';
+import { installWasiPlugin, listWasiPlugins, removeWasiPlugin, runWasiPlugin, scanWasiRepository } from '../src/wasi-plugins.js';
 
 const runtime = process.env.GITSTUFF_WASMTIME || 'wasmtime';
 const available = spawnSync(runtime, ['--version'], { encoding: 'utf8' });
@@ -37,6 +37,96 @@ test('WASI plugins use only approved source and enforce output and resource limi
       const typescript = await runWasiPlugin(repo, request('typescript-ts-ignore'));
       assert.deepEqual(typescript.findings.map((item) => item.line), [2]);
       await assert.rejects(runWasiPlugin(repo, { ...request('angular-trust-html'), content: 'stale' }), /changed/);
+    });
+    await t.test('new checks identify code while ignoring comments and quoted text', async () => {
+      const sample = [
+        '// console.log(fake); any x.subscribe(); debugger;',
+        "const text = 'debugger; console.log(x); source.subscribe()';",
+        'source.subscribe(value => value);',
+        'const value: any = input as unknown as Foo;',
+        'const result = value!; if (!flag) {}',
+        'console.log(value); debugger;',
+        "test.only('example', () => {});",
+        'object.only();',
+        'switch (value) {',
+        '  case 1: break;',
+        '}',
+        'switch (value) { default: break; }',
+        'switch (value) { case 1: assertNever(value); }',
+        'switch (value) { case 1: { switch (value) { default: break; } } }',
+      ].join('\n');
+      await fs.writeFile(path.join(repo, 'checks.ts'), sample);
+      const check = (id) => runWasiPlugin(repo, { id, path: 'checks.ts', rev: 'WORKTREE', content: sample });
+      assert.deepEqual((await check('angular-subscriptions')).findings.map((item) => item.line), [3]);
+      assert.deepEqual((await check('typescript-unsafe')).findings.map((item) => item.line), [4, 4, 5]);
+      assert.deepEqual((await check('typescript-debug')).findings.map((item) => item.line), [6, 6, 7]);
+      assert.deepEqual((await check('typescript-switch')).findings.map((item) => item.line), [9, 14]);
+      const large = 'const value = 1;\n'.repeat(3500);
+      await fs.writeFile(path.join(repo, 'valid-large.ts'), large);
+      for (const id of ['angular-subscriptions', 'typescript-unsafe', 'typescript-debug', 'typescript-switch']) {
+        assert.deepEqual((await runWasiPlugin(repo, { id, path: 'valid-large.ts', rev: 'WORKTREE', content: large })).findings, []);
+      }
+      await fs.rm(path.join(repo, 'valid-large.ts'));
+      const many = 'console.log(value);\n'.repeat(205);
+      await fs.writeFile(path.join(repo, 'many.ts'), many);
+      const limited = await runWasiPlugin(repo, { id: 'typescript-debug', path: 'many.ts', rev: 'WORKTREE', content: many });
+      assert.equal(limited.findings.length, 200);
+      assert.match(limited.warning, /first 200/);
+      await fs.rm(path.join(repo, 'many.ts'));
+    });
+    await t.test('repository scans honor revision, selected checks and file limits', async () => {
+      await git(repo, ['config', 'user.name', 'Test']);
+      await git(repo, ['config', 'user.email', 'test@example.test']);
+      await fs.writeFile(path.join(repo, 'large.ts'), 'x'.repeat(65537));
+      await fs.writeFile(path.join(repo, 'ignored.txt'), 'console.log("not scanned")');
+      await git(repo, ['add', '.']);
+      await git(repo, ['commit', '-qm', 'sample']);
+      await fs.writeFile(path.join(repo, 'checks.ts'), 'const clean = true;\n');
+      const working = await scanWasiRepository(repo, { ids: ['typescript-debug'], rev: 'WORKTREE' });
+      assert.equal(working.findings.length, 0);
+      assert.ok(working.notices.some((notice) => notice.includes('large.ts')));
+      const historical = await scanWasiRepository(repo, { ids: ['typescript-debug', 'typescript-switch'], rev: 'HEAD' });
+      assert.ok(historical.findings.some((finding) => finding.path === 'checks.ts' && finding.line === 6));
+      assert.ok(historical.findings.some((finding) => finding.path === 'checks.ts' && finding.line === 9));
+      assert.ok(historical.findings.every((finding) => !finding.plugin.includes('unsafe')));
+      assert.notEqual(historical.revision, 'HEAD');
+      await fs.writeFile(path.join(repo, 'test.js'), 'console.log("js"); const obj = { any: 1 };\n');
+      const js = await scanWasiRepository(repo, { ids: ['typescript-debug', 'typescript-unsafe'], rev: 'WORKTREE' });
+      assert.ok(js.findings.some((finding) => finding.path === 'test.js' && finding.plugin.includes('debug')));
+      assert.ok(!js.findings.some((finding) => finding.path === 'test.js' && finding.plugin.includes('unsafe')));
+      const limitDir = path.join(repo, '000-limits');
+      await fs.mkdir(limitDir);
+      try {
+        for (let i = 0; i < 201; i++) await fs.link(path.join(repo, 'large.ts'), path.join(limitDir, `${String(i).padStart(3, '0')}.ts`));
+        const capped = await scanWasiRepository(repo, { ids: ['typescript-debug'], rev: 'WORKTREE' });
+        assert.equal(capped.scanned, 0);
+        assert.ok(capped.hasMore);
+        assert.ok(capped.notices.some((notice) => /Only 200 of \d+ remaining matching files/.test(notice)));
+        assert.ok(capped.notices.some((notice) => notice.startsWith('200 file(s)')));
+        const next = await scanWasiRepository(repo, { ids: ['typescript-debug'], rev: capped.revision, after: capped.nextAfter });
+        assert.equal(next.hasMore, false);
+        assert.ok(next.findings.some((finding) => finding.path === 'test.js'));
+      } finally { await fs.rm(limitDir, { recursive: true, force: true }); }
+      await assert.rejects(scanWasiRepository(repo, { ids: ['typescript-debug', 'typescript-debug'] }), /Select one or more/);
+      await assert.rejects(scanWasiRepository(repo, { ids: ['typescript-ts-ignore'] }), /Select one or more/);
+      await assert.rejects(scanWasiRepository(repo, { ids: ['typescript-debug'], after: 'missing.ts' }), /position is no longer available/);
+    });
+    await t.test('continues at a file boundary when a batch reaches its finding limit', async () => {
+      const burstRepo = path.join(dir, 'burst-repo');
+      await fs.mkdir(burstRepo);
+      await git(burstRepo, ['init', '-q']);
+      const burst = 'source.subscribe(); const x: any = source!; console.log(x); switch (x) { case 1: break; }\n'.repeat(205);
+      await fs.writeFile(path.join(burstRepo, 'a.ts'), burst);
+      await fs.writeFile(path.join(burstRepo, 'b.ts'), burst);
+      const ids = ['angular-subscriptions', 'typescript-unsafe', 'typescript-debug', 'typescript-switch'];
+      const first = await scanWasiRepository(burstRepo, { ids, rev: 'WORKTREE' });
+      assert.equal(first.findings.length, 800);
+      assert.equal(first.nextAfter, 'a.ts');
+      assert.ok(first.hasMore);
+      assert.ok(first.notices.some((notice) => notice.includes('1,000-finding')));
+      const second = await scanWasiRepository(burstRepo, { ids, rev: first.revision, after: first.nextAfter });
+      assert.equal(second.findings.length, 800);
+      assert.equal(second.hasMore, false);
     });
     await t.test('rejects invalid findings and tampered plugins', async () => {
       const item = await plugin('invalid', `(module

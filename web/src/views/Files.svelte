@@ -21,6 +21,7 @@
   import Investigations from '../components/Investigations.svelte';
   import StackTrace from '../components/StackTrace.svelte';
   import CodeInsights from '../components/CodeInsights.svelte';
+  import WasiRepoScan from '../components/WasiRepoScan.svelte';
 
   let { params } = $props();
   const IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|ico)$/i;
@@ -671,6 +672,7 @@
         <input type="search" class="input input-xs flex-1" placeholder="Find file…" bind:value={query} />
         <button class="btn btn-xs" onclick={() => modal({ title: 'Investigations', wide: true, component: Investigations, props: { path: selected, revision: resolvedRev, line: symbol?.line || highlight, symbol: symbol?.value }, actions: [{ label: 'Close', primary: true }] })}>Investigations</button>
         <button class="btn btn-xs" onclick={() => modal({ title: 'Stack trace', wide: true, component: StackTrace, props: { revision: resolvedRev }, actions: [{ label: 'Close', primary: true }] })}>Stack trace</button>
+        <button class="btn btn-xs" disabled={!files || !!treeError} onclick={() => modal({ title: 'WASI repository scan', wide: true, component: WasiRepoScan, props: { repo: app.repo, revision: resolvedRev }, actions: [{ label: 'Close', primary: true }] })}>WASI scan</button>
         <button class="btn btn-xs" title="Knowledge for the whole repository" onclick={() => { selected = null; knowledgePath = ''; }}>Knowledge</button>
       </div>
       <div class="pane-scroll py-1 text-[12.5px]">

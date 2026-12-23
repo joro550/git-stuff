@@ -39,6 +39,7 @@
     "@sveltejs/vite-plugin-svelte": "7.4.0",
     "@tailwindcss/cli": "^4.3.5",
     "@tailwindcss/vite": "4.3.5",
+    "assemblyscript": "^0.28.21",
     "daisyui": "^5.8.3",
     "svelte": "5.63.0",
     "tailwindcss": "^4.3.5",
