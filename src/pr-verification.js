@@ -7,7 +7,7 @@ import { likelyTest } from './test-paths.js';
 const SHA = /^[a-f0-9]{40,64}$/;
 const MAX_SUGGESTIONS = 50;
 
-function stem(file) {
+export function testStem(file) {
   return path.posix.basename(file).replace(/\.[^.]+$/, '')
     .replace(/^test[_\-.]/i, '').replace(/(?:[._-](?:test|tests|spec)|Tests?)$/i, '').toLowerCase();
 }
@@ -23,8 +23,8 @@ export async function suggestPrTests(root, head, base) {
   const changed = changedResult.stdout.split('\0').filter(Boolean);
   const tracked = treeResult.stdout.split('\0').filter(Boolean);
   const changedSet = new Set(changed);
-  const names = new Set(changed.filter((file) => !likelyTest(file)).map(stem).filter((name) => name && name !== 'index'));
-  const candidates = tracked.filter((file) => likelyTest(file) && (changedSet.has(file) || names.has(stem(file))));
+  const names = new Set(changed.filter((file) => !likelyTest(file)).map(testStem).filter((name) => name && name !== 'index'));
+  const candidates = tracked.filter((file) => likelyTest(file) && (changedSet.has(file) || names.has(testStem(file))));
   return {
     tests: candidates.slice(0, MAX_SUGGESTIONS).map((file) => ({ path: file, reason: changedSet.has(file) ? 'changed in PR' : 'matching file name' })),
     warning: candidates.length > MAX_SUGGESTIONS ? `Only the first ${MAX_SUGGESTIONS} suggested tests are shown.` : null,

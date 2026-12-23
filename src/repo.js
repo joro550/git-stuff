@@ -19,6 +19,7 @@ import { fileCoverage } from './coverage.js';
 import { angularAccessibility, runProjectTests } from './project-tools.js';
 import { angularExplorer, dependencyGraph } from './project-explorer.js';
 import { angularRoutes } from './angular-routes.js';
+import { prImpactMap } from './pr-impact-map.js';
 import { packageVersions } from './package-versions.js';
 import { resolveStackTrace } from './stack-traces.js';
 import { dockerMethods } from './docker-runner.js';
@@ -872,6 +873,7 @@ export const repoMethods = {
   angularAccessibility,
   angularExplorer,
   angularRoutes,
+  prImpactMap,
   packageVersions,
   resolveStackTrace,
   ...publicDockerMethods,

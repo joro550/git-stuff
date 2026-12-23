@@ -56,7 +56,7 @@
             if (remaining <= 0) { notes.push(`Only the first ${maxSymbols} changed methods or functions were analyzed.`); break; }
             remaining--;
             const params = { rev: head, path: file.path, content: contents.content, line: symbol.line, column: symbol.column };
-            const item = { ...symbol, path: file.path, count: null, tests: null, truncated: false, warnings: [] };
+            const item = { ...symbol, path: file.path, count: null, callers: null, tests: null, truncated: false, warnings: [] };
             try {
               const refs = await api('symbolReferences', { ...params, operation: 'references' });
               item.count = refs.references.length;
@@ -65,6 +65,13 @@
               if (refs.scope) item.warnings.push(refs.scope);
             } catch (err) {
               item.warnings.push(`References unavailable: ${err.message}`);
+            }
+            try {
+              const callers = await api('symbolReferences', { ...params, operation: 'callers' });
+              item.callers = callers.references.slice(0, 20);
+              if (callers.truncated || callers.outside || callers.references.length > 20) item.warnings.push('Caller locations may be incomplete; at most 20 are shown.');
+            } catch (err) {
+              item.warnings.push(`Callers unavailable: ${err.message}`);
             }
             try {
               const tests = await api('symbolReferences', { ...params, operation: 'tests' });
@@ -166,6 +173,11 @@
     <div class="border border-base-300 rounded-box p-2">
       <button class="link font-semibold" onclick={() => { close(); navigate('files', { rev: head, path: item.path, line: item.line }); }}>{item.name} — {item.path}:{item.line}</button>
       <p>{item.count == null ? 'References unavailable' : `${item.truncated ? 'At least ' : ''}${item.count} references`}; {item.tests == null ? 'potential tests unavailable' : `${item.tests.length} potential test locations`}</p>
+      {#if item.callers}
+        <div class="text-xs font-semibold">Direct callers ({item.callers.length})</div>
+        <p class="text-xs opacity-70">Locations identify caller declarations, not individual call sites.</p>
+        {#each item.callers as caller, j (j)}<div><button class="link text-xs text-left break-all" onclick={() => { close(); navigate('files', { rev: head, path: caller.path, line: caller.line }); }}>{caller.name} — {caller.path}:{caller.line}</button></div>{:else}<div class="text-xs opacity-70">No direct callers reported.</div>{/each}
+      {/if}
       {#each item.tests || [] as test, j (j)}<div><button class="link text-xs" onclick={() => { close(); navigate('files', { rev: head, path: test.path, line: test.line }); }}>{test.path}:{test.line}</button></div>{/each}
       {#each item.warnings as warning, j (j)}<p class="text-xs opacity-70">{warning}</p>{/each}
     </div>

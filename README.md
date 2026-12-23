@@ -152,7 +152,16 @@ test view uses test-file naming conventions and direct references or callers, no
 and expansion are capped. **Show knowledge** uses blame at the selected commit, or HEAD for working-tree
 analysis, and the browser's inactive/alias settings.
 
-In Review, **Impact** checks changed methods and functions at the exact PR head using a trusted
+In Review, **PR impact map** scans the exact PR head and merge base beside the diff. It shows
+relative JavaScript/TypeScript importer chains and static Angular template/style links (up to four
+levels), Angular declaration and route candidates, JSX/TSX component candidates, and suggested tests,
+with links to the evidence. Removed
+and renamed-away files use base-revision evidence. Static imports, file names and route declarations
+are estimates, not proof of runtime usage or test coverage; aliases, packages, dynamic metadata and
+unsupported languages are not followed. File, edge, depth and result limits and unresolved imports
+are reported. Use **Analyze symbol callers** for optional language-server caller declarations.
+
+The existing **Impact** action checks changed methods and functions at the exact PR head using a trusted
 language server. It examines at most 20 supported files and 10 changed symbols; removed-only code,
 unsupported files and failures are listed as limitations. Potential tests use naming and references,
 not coverage. When the exact PR commits are unavailable locally, the app offers to retry fetching

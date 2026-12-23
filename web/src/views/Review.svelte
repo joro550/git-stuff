@@ -27,6 +27,7 @@
   import ReviewUpdates from '../components/ReviewUpdates.svelte';
   import Reviewers from '../components/Reviewers.svelte';
   import ReviewImpact from '../components/ReviewImpact.svelte';
+  import ReviewImpactMap from '../components/ReviewImpactMap.svelte';
   import ReviewVerification from '../components/ReviewVerification.svelte';
   import { modal } from '../lib/ui.svelte.js';
 
@@ -931,6 +932,11 @@
           </div>
           {#key `${app.repo}:${number}`}
             <ReviewVerification repo={app.repo} {number} head={data.pr.sha} base={data.pr.baseSha} diffHead={data.diffHeadSha} baseMatches={data.baseMatches} forge={data.forge} />
+          {/key}
+          {#key `${app.repo}:${number}:${data.pr.sha}:${data.pr.baseSha}:${mergeBase}`}
+            <ReviewImpactMap repo={app.repo} head={data.pr.sha} base={data.pr.baseSha} {mergeBase}
+              headMatches={data.headMatches && data.diffHeadSha === data.pr.sha} baseMatches={data.baseMatches}
+              {files} onOpenDiff={showFile} />
           {/key}
           <div class="lrow {active === null ? 'active' : ''}" role="button" tabindex="-1" onclick={showGeneral}>
             <span>💬</span>

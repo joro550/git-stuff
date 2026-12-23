@@ -158,7 +158,7 @@ function related(file, relative) {
   return result === '..' || result.startsWith('../') ? null : result;
 }
 
-function declarations(file, text, notices) {
+export function angularDeclarations(file, text, notices) {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
   const aliases = new Map();
   for (const statement of source.statements) {
@@ -226,7 +226,7 @@ export async function angularExplorer(cwd, p) {
   for (const [file, content] of project.contents) {
     if (/\.html$/i.test(file)) templates.push({ path: file, content, line: 1 });
     else {
-      const found = declarations(file, content, project.notices);
+      const found = angularDeclarations(file, content, project.notices);
       declarationsFound.push(...found);
       for (const item of found) if (item.template != null) templates.push({ path: file, content: item.template, line: item.templateLine });
     }
