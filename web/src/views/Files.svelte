@@ -3,7 +3,7 @@
   import { api, act, blobUrl } from '../lib/api.js';
   import { useRefresh } from '../lib/state.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
-  import { contextMenu, copyText } from '../lib/ui.svelte.js';
+  import { contextMenu, copyText, confirmDialog } from '../lib/ui.svelte.js';
   import { esc, relTime, fmtDate, fmtBytes } from '../lib/format.js';
   import { refNames } from '../lib/actions.js';
   import SplitPane from '../components/SplitPane.svelte';
@@ -29,6 +29,12 @@
   let view = $state.raw(null); // { loading | error | image | binary | content | blameHtml ... }
   let highlight = params.line ? +params.line : null;
   let knowledgePath = $state(null);
+  let symbol = $state(null);
+  let references = $state.raw(null);
+  let referencesError = $state(null);
+  let referencesLoading = $state(false);
+  let trustedForReferences = false;
+  let referencesRequest = 0;
 
   function initialExpanded(p) {
     if (!p) return [];
@@ -80,6 +86,11 @@
   let req = 0;
   async function openFile(f) {
     knowledgePath = null;
+    symbol = null;
+    references = null;
+    referencesError = null;
+    referencesRequest++;
+    referencesLoading = false;
     selected = f;
     const my = ++req;
     if (IMAGE_RE.test(f)) return (view = { image: blobUrl(rev, f) });
@@ -99,6 +110,33 @@
       }
     } catch (err) {
       if (my === req) view = { error: err.message };
+    }
+  }
+
+  async function findReferences() {
+    if (!symbol || !view?.content || rev !== 'WORKTREE' || referencesLoading) return;
+    const current = symbol;
+    const file = selected;
+    const content = view.content;
+    if (!trustedForReferences) {
+      trustedForReferences = await confirmDialog('Analyze this repository?', 'Language servers read project files and may run project tooling or load project configuration. Only continue if you trust this repository.', { confirmLabel: 'Analyze' });
+      if (!trustedForReferences) return;
+    }
+    if (selected !== file || rev !== 'WORKTREE' || view?.content !== content) {
+      referencesError = 'The file changed; select the symbol again.';
+      return;
+    }
+    const my = ++referencesRequest;
+    referencesLoading = true;
+    referencesError = null;
+    references = null;
+    try {
+      const result = await api('symbolReferences', { path: file, line: current.line, column: current.column, content });
+      if (my === referencesRequest) references = { ...result, symbol: current.value };
+    } catch (err) {
+      if (my === referencesRequest) referencesError = err.message;
+    } finally {
+      if (my === referencesRequest) referencesLoading = false;
     }
   }
 
@@ -203,6 +241,9 @@
           <Badge>{rev}</Badge>
           <div class="flex-1"></div>
           <Toggle label="Blame" bind:checked={blame} onchange={() => openFile(selected)} />
+          {#if rev === 'WORKTREE' && view?.content != null && !blame}
+            <button class="btn btn-xs" disabled={!symbol || referencesLoading} title="Select a symbol in the file first" onclick={findReferences}>{referencesLoading ? 'Finding references…' : 'Find references'}</button>
+          {/if}
           <button class="btn btn-xs" onclick={() => knowledgePath = selected}>Knowledge</button>
           <button class="btn btn-xs btn-soft btn-primary" onclick={() => navigate('filehistory', { path: selected, ref: rev === 'WORKTREE' ? undefined : rev })}>▶ Play history</button>
           <button class="btn btn-xs" onclick={() => navigate('history', { path: selected })}>Commits</button>
@@ -227,7 +268,22 @@
             <table class="diff-table">{@html view.blameHtml}</table>
           </div>
         {:else}
-          <ContentView text={view.content} {highlight} />
+          {#if rev === 'WORKTREE'}
+            <div class="p-2 text-xs opacity-70">Select a symbol and choose Find references. Results use the working tree and depend on the language server's project analysis.</div>
+            {#if referencesError}<div class="p-2"><ErrorBox message={referencesError} /></div>{/if}
+            {#if references}
+              <div class="p-2 border-b border-base-300">
+                <b>{references.truncated ? 'At least ' : ''}{references.references.length} reported reference{references.references.length === 1 ? '' : 's'} to {references.symbol}</b>
+                {#if references.outside}<p>{references.outside} location(s) outside the repository or no longer available omitted.</p>{/if}
+                {#if references.scope}<p>{references.scope}</p>{/if}
+                <p class="text-xs opacity-70">References can include imports as well as calls. Declarations are excluded when supported; dynamic or unresolved uses may be missing.</p>
+                <ul>{#each references.references as ref (`${ref.path}:${ref.line}:${ref.column}`)}
+                  <li><button class="link text-left" onclick={() => navigate('files', { rev: 'WORKTREE', path: ref.path, line: ref.line })}>{ref.path}:{ref.line}:{ref.column}</button></li>
+                {/each}</ul>
+              </div>
+            {/if}
+          {/if}
+          <ContentView text={view.content} {highlight} onSelect={rev === 'WORKTREE' ? (value) => symbol = value : null} />
         {/if}
       </div>
     </div>

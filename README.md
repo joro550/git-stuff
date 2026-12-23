@@ -26,7 +26,7 @@ hooks, credential helpers and SSH keys all apply.
 | **Branches** | Local & remote with upstream, ahead/behind, merged and "gone" status; checkout, create, rename, delete (local & remote), set/unset upstream, fast-forward without checkout, merge, rebase, compare; bulk-delete merged or gone branches |
 | **Worktrees** | List with dirty state, add (new branch / existing / detached), remove, lock, move, prune, open a worktree in gitstuff, reveal in Explorer |
 | **File history player** | Pick a file, then play through each revision like a video: ⏮ ◀ ▶ ⏭, speed control, slider and timeline; the whole file or changes only, scrolls to each change, follows renames; ← → Space keyboard controls |
-| **Files** | Browse the tree at any revision or the working tree, view content, **blame** with age heat, jump to commits, and estimate code knowledge for files or folders |
+| **Files** | Browse the tree at any revision or the working tree, view content, **blame** with age heat, jump to commits, estimate code knowledge, and find semantic references in the working tree |
 | **Search** | `git grep` across the working tree or any revision, regex / case / whole word, path filter |
 | **Stashes** | Create (incl. untracked / staged only / keep index), view files & diffs, apply, pop, drop, branch from stash |
 | **Tags & remotes** | Create annotated/lightweight tags, push, delete locally/remotely; add / rename / edit / prune remotes, open remote in browser |
@@ -80,6 +80,16 @@ the token and offers VPN, DNS, TLS and proxy hints. It does not test authenticat
 proxy, and may not see system VPN or proxy settings.
 
 ## Code knowledge
+
+In Files, switch to `WORKTREE`, select a symbol in a TypeScript, JavaScript, Python or C# file,
+and choose **Find references**. The app starts a language server in the selected repository; only
+analyze repositories you trust. TypeScript and Python servers are installed with npm dependencies.
+C# support is experimental and additionally requires `csharp-ls` on PATH and a .NET SDK compatible
+with that server and the project. Results are
+the server's reported references, including imports and other non-call references, not a complete
+call graph. Dynamic calls, files outside the server's project, and other unresolved uses can be
+missed. Locations outside the repository are omitted; large results are capped. This does not
+analyze historical revisions or unsaved editor buffers.
 
 In Files, use **Knowledge** on a file, folder or the repository. Its interactive treemap sizes areas by
 attributed lines and colors them by the share attributed to inactive contributors. Drill into folders
@@ -137,7 +147,7 @@ It can still run any git command in the repositories you open, so don't expose i
 ## Development
 
 ```sh
-npm install         # dev dependencies only: tailwindcss + daisyui, for building CSS
+npm install         # application and development dependencies
 npm run watch:css   # rebuild public/css/app.css while editing
 npm run build:css   # minified production build
 npm test

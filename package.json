@@ -1,7 +1,7 @@
 {
   "name": "git-stuff",
   "version": "1.0.0",
-  "description": "A local, zero-dependency web UI for working with Git repositories",
+  "description": "A local web UI for working with Git repositories",
   "type": "module",
   "bin": {
     "gitstuff": "bin/gitstuff.js"
@@ -16,6 +16,12 @@
     "node": ">=18"
   },
   "license": "MIT",
+  "dependencies": {
+    "pyright": "^1.1.414",
+    "typescript": "^5.9.3",
+    "typescript-language-server": "^4.4.1",
+    "vscode-jsonrpc": "^8.2.1"
+  },
   "devDependencies": {
     "@tailwindcss/cli": "^4.3.5",
     "daisyui": "^5.8.3",
