@@ -98,6 +98,12 @@ information, search workspace symbols, or select a method and choose **Symbol hi
 **Call graph**. Symbol history follows a Git line range, can miss moves or renames and requires the
 displayed file to match its committed revision. Call graphs show direct calls only.
 
+Automatic inspections are cached in browser session storage per repository, revision, file and
+file contents, so reopening a file does not start another inspection. The cache lasts for the
+browser tab's session. Changes elsewhere in the project or its dependencies do not invalidate
+an entry; use **Refresh analysis** to rerun it. Other actions such as hover and reference searches
+still start language servers when requested.
+
 Angular component TypeScript and HTML template analysis uses the project's installed compatible
 `@angular/language-server`, `@angular/language-service` and `typescript` packages. Angular template
 support depends on the server's capabilities; for example, some versions do not provide an outline,
@@ -123,6 +129,36 @@ language server. It examines at most 20 supported files and 10 changed symbols; 
 unsupported files and failures are listed as limitations. Potential tests use naming and references,
 not coverage. When the exact PR commits are unavailable locally, the app offers to retry fetching
 after confirmation.
+
+The Files view also offers:
+
+- **Angular explorer**, which links statically declared components, directives and pipes to their
+  templates and styles and finds approximate template uses. Complex selectors, dynamic templates,
+  module scope and some Angular syntax are not resolved, so results can miss uses or contain false
+  positives. Inline and external templates are searched in at most 500 TypeScript or HTML
+  files, each up to 256 KiB and 12 MiB total; skipped files are reported.
+- **Dependencies**, which scans up to 500 JavaScript/TypeScript files for static relative imports,
+  shows direct imports and importers and detects up to 30 cycles. Package imports, aliases, dynamic
+  paths and unsupported languages are not resolved. PR Impact can optionally show the same direct
+  importer and cycle counts at the PR head.
+- **Load coverage**, which overlays line counts from an LCOV report. Source paths in the report must
+  be absolute paths in the repository or relative to its root. The local source must match the
+  displayed file, but the report itself may still be stale. PR Impact can optionally summarize
+  coverage of added lines in scanned files; missing data is reported as unknown, not uncovered.
+- **Run tests**, which asks for and confirms an exact command to run in the repository working tree.
+  The command may execute arbitrary code and change files. Related-test results offer the test path
+  as context, but do not automatically add it to the command. Output is capped at 1 MiB and the
+  command times out after two minutes; descendant processes may continue after timeout.
+- **Accessibility lint**, which runs the project's installed ESLint configuration after confirmation
+  and displays recognized enabled Angular template or JSX accessibility rules. It is not a complete
+  accessibility audit; missing tooling, ignored files and disabled rules are reported.
+- **Compare symbol**, which shows the same named method or function side by side at another revision
+  when its language server provides an outline. Renamed or moved symbols are not followed.
+- **Investigations**, which saves file or symbol locations and notes privately in this browser.
+
+In Blame, **Ignore whitespace**, **Find copies** and **Ignore listed commits** ask Git to trace
+through formatting or copied code. The last option uses the working tree's
+`.git-blame-ignore-revs` file; copy detection can be slow and is not guaranteed to find every move.
 
 Rename preview is available only in `WORKTREE` and lists the server's proposed edits before confirmation. It rejects edits outside the
 repository, file operations, symlinks, hard links and stale files. Changes are checked again before

@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
   import { api } from '../lib/api.js';
   import { navigate } from '../lib/router.svelte.js';
-  import { changedSymbols } from '../lib/review-impact.js';
+  import { changedSymbols, addedLineCoverage } from '../lib/review-impact.js';
+  import { formDialog } from '../lib/ui.svelte.js';
   import ErrorBox from './ErrorBox.svelte';
 
   let { files, head, base, close } = $props();
@@ -10,6 +11,13 @@
   let notices = $state.raw([]);
   let loading = $state(true);
   let error = $state(null);
+  let analyzedFiles = $state.raw([]);
+  let coverageResult = $state.raw(null);
+  let coverageLoading = $state(false);
+  let coverageError = $state(null);
+  let dependencyResult = $state.raw(null);
+  let dependencyLoading = $state(false);
+  let dependencyError = $state(null);
   let cancelled = false;
   const maxFiles = 20;
   const maxSymbols = 10;
@@ -39,6 +47,7 @@
           const changes = changedSymbols(diff.diff, []);
           if (changes.hasRemoved) notes.push(`${file.path}: removed-only code may not map to a symbol in the head revision.`);
           if (!changes.hasAdded) continue;
+          analyzedFiles = [...analyzedFiles, { path: file.path, content: contents.content, diff: diff.diff }];
           const outline = await api('symbolReferences', { rev: head, path: file.path, content: contents.content, operation: 'outline' });
           if (outline.truncated) notes.push(`${file.path}: outline was truncated.`);
           const changed = changedSymbols(diff.diff, outline.symbols);
@@ -78,10 +87,79 @@
       loading = false;
     }
   }
+
+  async function loadCoverage() {
+    const values = await formDialog('Load PR coverage', [{ name: 'report', label: 'LCOV report path', value: 'coverage/lcov.info' }], {
+      confirmLabel: 'Load',
+      intro: 'Uses a local report only for files whose local contents match the PR head. The report itself may be stale.',
+      validate: (v) => v.report.trim() ? null : 'Enter a report path',
+    });
+    if (!values || cancelled) return;
+    coverageLoading = true;
+    coverageError = null;
+    const summary = { covered: 0, uncovered: 0, unknown: 0, errors: [] };
+    try {
+      for (const file of analyzedFiles) {
+        if (cancelled) return;
+        try {
+          const result = await api('fileCoverage', { path: file.path, content: file.content, report: values.report.trim() });
+          const counts = addedLineCoverage(file.diff, result.lines);
+          for (const key of ['covered', 'uncovered', 'unknown']) summary[key] += counts[key];
+        } catch (err) {
+          summary.unknown += addedLineCoverage(file.diff, {}).unknown;
+          summary.errors.push(`${file.path}: ${err.message}`);
+        }
+
+      }
+      if (!cancelled) coverageResult = summary;
+    } catch (err) {
+      if (!cancelled) coverageError = err.message;
+    } finally {
+      if (!cancelled) coverageLoading = false;
+    }
+  }
+
+  async function loadDependencies() {
+    const candidates = analyzedFiles.filter((file) => /\.(?:[cm]?[jt]sx?)$/i.test(file.path));
+    if (!candidates.length) return;
+    dependencyLoading = true;
+    dependencyError = null;
+    try {
+      const first = candidates[0];
+      const result = await api('dependencyGraph', {
+        rev: head, path: first.path, content: first.content, paths: candidates.map((file) => file.path),
+      });
+      if (!cancelled) dependencyResult = result;
+    } catch (err) {
+      if (!cancelled) dependencyError = err.message;
+    } finally {
+      if (!cancelled) dependencyLoading = false;
+    }
+  }
 </script>
 
 <div class="text-sm space-y-3">
   <p>Approximate impact at {head.slice(0, 12)}. Only methods or functions containing added lines are analyzed; tests are inferred from names and references, not coverage.</p>
+  <p>Risk signals: {results.length} changed symbols analyzed.
+    {#if results.some((item) => item.count != null)}
+      {results.filter((item) => item.count != null).reduce((sum, item) => sum + item.count, 0)} reported references across {results.filter((item) => item.count != null).length} symbols; references can overlap and are not an exhaustive dependency graph.
+    {:else}
+      No reference data is available yet.
+    {/if}
+  </p>
+  <button class="btn btn-xs" disabled={loading || coverageLoading || !analyzedFiles.length} onclick={loadCoverage}>{coverageLoading ? 'Loading coverage…' : 'Load local LCOV coverage'}</button>
+  {#if coverageError}<ErrorBox message={coverageError} />{/if}
+  {#if coverageResult}
+    <p>Added lines: {coverageResult.covered} covered, {coverageResult.uncovered} uncovered, {coverageResult.unknown} unknown. The report may be stale; files outside the analysis cap are excluded.</p>
+    {#if coverageResult.errors.length}<details><summary>Coverage unavailable for {coverageResult.errors.length} files</summary><ul>{#each coverageResult.errors as notice, i (i)}<li>{notice}</li>{/each}</ul></details>{/if}
+  {/if}
+  <button class="btn btn-xs" disabled={loading || dependencyLoading || !analyzedFiles.some((file) => /\.(?:[cm]?[jt]sx?)$/i.test(file.path))} onclick={loadDependencies}>{dependencyLoading ? 'Scanning dependencies…' : 'Load dependency impact'}</button>
+  {#if dependencyError}<ErrorBox message={dependencyError} />{/if}
+  {#if dependencyResult}
+    <p>Static relative JS/TS imports at the PR head; aliases, packages and dynamic patterns are not resolved. {dependencyResult.unresolved} relative import(s) could not be resolved. Counts and cycles may be incomplete.</p>
+    <ul class="text-xs">{#each dependencyResult.files as file}<li>{file.path}: {file.scanned ? `${file.importers} direct importers; ${file.cycles} detected cycles` : 'not scanned'}</li>{/each}</ul>
+    {#each dependencyResult.notices as notice}<p class="text-xs">{notice}</p>{/each}
+  {/if}
   {#if loading}<p>Analyzing changed symbols…</p>{/if}
   {#if error}<ErrorBox message={error} />{/if}
   {#each results as item, i (i)}

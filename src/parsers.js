@@ -232,7 +232,7 @@ export function parseBlame(out) {
   let cur = null;
   for (const row of rows) {
     if (row.startsWith('\t')) {
-      if (cur) lines.push({ sha: cur.sha, line: cur.final, origLine: cur.orig, text: row.slice(1) });
+      if (cur) lines.push({ sha: cur.sha, line: cur.final, origLine: cur.orig, filename: cur.filename || commits[cur.sha].filename, text: row.slice(1) });
       continue;
     }
     const m = row.match(/^([0-9a-f]{40,64}) (\d+) (\d+)(?: (\d+))?$/);
@@ -253,7 +253,7 @@ export function parseBlame(out) {
     else if (key === 'previous') {
       const [psha, ...p] = val.split(' ');
       c.previous = { sha: psha, path: p.join(' ') };
-    } else if (key === 'filename') c.filename = val;
+    } else if (key === 'filename') { c.filename = val; cur.filename = val; }
     else if (key === 'boundary') c.boundary = true;
   }
   return { commits, lines };

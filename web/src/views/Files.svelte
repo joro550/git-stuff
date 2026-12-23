@@ -3,11 +3,12 @@
   import { api, act, blobUrl } from '../lib/api.js';
   import { app, useRefresh } from '../lib/state.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
-  import { contextMenu, copyText, confirmDialog, formDialog, toast } from '../lib/ui.svelte.js';
+  import { contextMenu, copyText, confirmDialog, formDialog, modal, toast } from '../lib/ui.svelte.js';
   import { esc, relTime, fmtDate, fmtBytes } from '../lib/format.js';
   import { refNames } from '../lib/actions.js';
   import { highlightCode, highlightLines } from '../lib/syntax.js';
   import { isCodeTrusted, trustCode } from '../lib/code-trust.js';
+  import { cachedInspection } from '../lib/inspection-cache.js';
   import { loadKnowledgePreferences, groupContributors } from '../lib/knowledge.js';
   import SplitPane from '../components/SplitPane.svelte';
   import Toggle from '../components/Toggle.svelte';
@@ -17,6 +18,7 @@
   import Empty from '../components/Empty.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
   import CodeKnowledge from '../components/CodeKnowledge.svelte';
+  import Investigations from '../components/Investigations.svelte';
 
   let { params } = $props();
   const IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|ico)$/i;
@@ -26,6 +28,9 @@
   let resolvedRev = $state(rev);
   let selected = $state(params.path || null);
   let blame = $state(params.blame === '1');
+  let blameIgnoreWs = $state(false);
+  let blameCopies = $state(false);
+  let blameIgnoreRevs = $state(false);
   let query = $state('');
   let files = $state.raw(null);
   let treeError = $state(null);
@@ -47,7 +52,13 @@
   let inspection = $state.raw(null);
   let inspectionError = $state(null);
   let inspectionLoading = $state(false);
+  let inspectionCached = $state(false);
+  let inspectionCacheWarning = $state(null);
   let inspectionRequest = 0;
+  let coverage = $state.raw(null);
+  let coverageError = $state(null);
+  let coverageLoading = $state(false);
+  let coverageRequest = 0;
   let trustDeclined = false;
   let trustPromise = null;
   let workspaceQuery = $state('');
@@ -125,6 +136,12 @@
     inspection = null;
     inspectionError = null;
     inspectionLoading = false;
+    inspectionCached = false;
+    inspectionCacheWarning = null;
+    coverage = null;
+    coverageError = null;
+    coverageLoading = false;
+    coverageRequest++;
     hoverRequest++;
     hover = null;
     hoverCache = new Map();
@@ -151,7 +168,7 @@
     if (!preserve) view = { loading: true };
     try {
       if (blame) {
-        const r = await api('blame', { rev: resolvedRev, path: f });
+        const r = await api('blame', { rev: resolvedRev, path: f, ignoreWs: blameIgnoreWs, detectCopies: blameCopies, ignoreRevs: blameIgnoreRevs });
         if (my === req) view = { blameHtml: blameHtml(r) };
       } else {
         const r = await api('fileAt', { rev: resolvedRev, path: f });
@@ -198,15 +215,24 @@
     return trustPromise;
   }
 
-  async function inspectFile(file, content, revision) {
+  async function inspectFile(file, content, revision, force = false) {
     const my = ++inspectionRequest;
     inspectionLoading = true;
     inspectionError = null;
+    inspectionCacheWarning = null;
     try {
-      if (!(await ensureTrust(true))) return;
+      if (!(await ensureTrust(!force))) return;
       if (my !== inspectionRequest || selected !== file || resolvedRev !== revision || view?.content !== content) return;
-      const result = await api('symbolReferences', { path: file, rev: revision, content, operation: 'inspect' });
-      if (my === inspectionRequest) inspection = result;
+      const repo = app.repo;
+      const result = await cachedInspection({
+        storage: sessionStorage, repo, revision, path: file, content, force,
+        load: () => api('symbolReferences', { path: file, rev: revision, content, operation: 'inspect' }, { repo }),
+      });
+      if (my === inspectionRequest && app.repo === repo) {
+        inspection = result.result;
+        inspectionCached = result.cached;
+        inspectionCacheWarning = result.warning;
+      }
     } catch (err) {
       if (my === inspectionRequest) inspectionError = err.message;
     } finally {
@@ -270,6 +296,108 @@
     }
   }
 
+  async function loadCoverage() {
+    if (!selected || view?.content == null || coverageLoading) return;
+    const file = selected;
+    const content = view.content;
+    const revision = resolvedRev;
+    const values = await formDialog('Load line coverage', [{ name: 'report', label: 'LCOV report path', value: 'coverage/lcov.info' }], {
+      confirmLabel: 'Load',
+      intro: 'The local source must match the displayed file. Coverage reports may be stale; report source paths must be relative to the repository root or absolute paths inside it.',
+      validate: (v) => v.report.trim() ? null : 'Enter a report path',
+    });
+    if (!values) return;
+    if (selected !== file || resolvedRev !== revision || view?.content !== content) { coverageError = 'The file changed; load coverage again.'; return; }
+    const my = ++coverageRequest;
+    coverageLoading = true;
+    coverageError = null;
+    coverage = null;
+    try {
+      const result = await api('fileCoverage', { path: file, content, report: values.report.trim() });
+      if (my === coverageRequest) coverage = result.lines;
+    } catch (err) {
+      if (my === coverageRequest) coverageError = err.message;
+    } finally {
+      if (my === coverageRequest) coverageLoading = false;
+    }
+  }
+
+  async function loadProjectInfo(action) {
+    if (!selected || view?.content == null || referencesLoading) return;
+    const file = selected;
+    const revision = resolvedRev;
+    const content = view.content;
+    const repo = app.repo;
+    const my = ++referencesRequest;
+    referencesLoading = true;
+    referencesError = null;
+    references = null;
+    try {
+      const result = await api(action, { path: file, rev: revision, content }, { repo });
+      if (my === referencesRequest && app.repo === repo) references = { ...result, operation: action };
+    } catch (err) {
+      if (my === referencesRequest) referencesError = err.message;
+    } finally {
+      if (my === referencesRequest) referencesLoading = false;
+    }
+  }
+
+  async function runTests(testPath = '') {
+    if (rev !== 'WORKTREE' || referencesLoading) return;
+    const repo = app.repo;
+    let previous = '';
+    try { previous = sessionStorage.getItem(`test-command:${repo}`) || ''; }
+    catch (err) { toast(`Could not read the saved test command: ${err.message}`, 'warn'); }
+    const values = await formDialog('Run project tests', [{ name: 'command', label: 'Command', value: previous }], {
+      confirmLabel: 'Continue',
+      intro: `Enter the complete command to run in the repository working tree.${testPath ? ` Related test: ${testPath}` : ''}\nThe command can execute arbitrary code and change files. Specify a test path in the command if your runner supports it.`,
+      validate: (v) => v.command.trim() ? null : 'Enter a command',
+    });
+    if (!values) return;
+    const command = values.command.trim();
+    if (!(await confirmDialog('Run this command?', `Repository: ${repo}\n\n${command}\n\nThis executes project code and can modify files. It runs in the working tree, not the displayed historical revision.`, { confirmLabel: 'Run command', danger: true }))) return;
+    if (app.repo !== repo || rev !== 'WORKTREE') { referencesError = 'The repository or revision changed; try again.'; return; }
+    try { sessionStorage.setItem(`test-command:${repo}`, command); }
+    catch (err) { toast(`Could not save the test command for this tab: ${err.message}`, 'warn'); }
+    const my = ++referencesRequest;
+    referencesLoading = true;
+    referencesError = null;
+    references = null;
+    try {
+      const result = await api('runProjectTests', { command }, { repo });
+      if (my === referencesRequest && app.repo === repo) references = { operation: 'test-run', command, ...result };
+    } catch (err) {
+      if (my === referencesRequest) referencesError = err.message;
+    } finally {
+      if (my === referencesRequest) referencesLoading = false;
+    }
+  }
+
+  async function checkAccessibility() {
+    if (rev !== 'WORKTREE' || !selected || view?.content == null || referencesLoading) return;
+    const repo = app.repo;
+    const file = selected;
+    const content = view.content;
+    if (!(await ensureTrust())) return;
+    if (!(await confirmDialog('Run project accessibility lint?', `ESLint and its project configuration can execute code and change files. Run the installed project tooling on ${file}?`, { confirmLabel: 'Run lint', danger: true }))) return;
+    if (app.repo !== repo || rev !== 'WORKTREE' || selected !== file || view?.content !== content) {
+      referencesError = 'The file changed; reopen it and retry.';
+      return;
+    }
+    const my = ++referencesRequest;
+    referencesLoading = true;
+    referencesError = null;
+    references = null;
+    try {
+      const result = await api('angularAccessibility', { path: file, content }, { repo });
+      if (my === referencesRequest && app.repo === repo) references = { operation: 'accessibility', ...result };
+    } catch (err) {
+      if (my === referencesRequest) referencesError = err.message;
+    } finally {
+      if (my === referencesRequest) referencesLoading = false;
+    }
+  }
+
   async function showHistory() {
     if (!symbol || !inspection || referencesLoading) return;
     const item = inspection.symbols.filter((s) => (s.kind === 6 || s.kind === 12) && s.line <= symbol.line && s.endLine >= symbol.line)
@@ -285,6 +413,48 @@
     try {
       const result = await api('symbolHistory', { path: file, rev: revision, content, start: item.line, end: Math.max(item.line, item.endLine - (item.endColumn === 1 ? 1 : 0)) });
       if (my === referencesRequest) references = { ...result, operation: 'history', symbol: item.name };
+    } catch (err) {
+      if (my === referencesRequest) referencesError = err.message;
+    } finally {
+      if (my === referencesRequest) referencesLoading = false;
+    }
+  }
+
+  async function compareSymbol() {
+    if (!symbol || !inspection || referencesLoading) return;
+    const item = inspection.symbols.filter((s) => (s.kind === 6 || s.kind === 12) && s.line <= symbol.line && s.endLine >= symbol.line)
+      .sort((a, b) => (a.endLine - a.line) - (b.endLine - b.line))[0];
+    if (!item) { referencesError = 'Select a method or function with an outline to compare it.'; return; }
+    const file = selected;
+    const revision = resolvedRev;
+    const content = view.content;
+    const values = await formDialog('Compare symbol', [{ name: 'base', label: 'Other revision', value: 'HEAD' }], {
+      confirmLabel: 'Compare',
+      intro: 'Matches the same symbol name and container in the same file. Renamed or moved symbols are not followed.',
+      validate: (v) => v.base.trim() ? null : 'Enter a revision',
+    });
+    if (!values) return;
+    if (selected !== file || resolvedRev !== revision || view?.content !== content) {
+      referencesError = 'The file changed; select the symbol again.';
+      return;
+    }
+    const my = ++referencesRequest;
+    referencesLoading = true;
+    referencesError = null;
+    references = null;
+    try {
+      const base = values.base.trim();
+      const other = await api('fileAt', { rev: base, path: file });
+      if (other.content == null) throw new Error('The file is unavailable as text at the other revision');
+      const outline = await api('symbolReferences', { rev: base, path: file, content: other.content, operation: 'outline' });
+      const matches = outline.symbols.filter((s) => s.kind === item.kind && s.name === item.name && s.container === item.container);
+      if (outline.truncated) throw new Error('The other revision’s outline is truncated; the match cannot be verified');
+      if (matches.length !== 1) throw new Error(matches.length ? 'More than one matching symbol exists in the other revision' : 'No matching symbol was found in the other revision');
+      const slice = (text, s) => text.split('\n').slice(s.line - 1, s.endLine - (s.endColumn === 1 ? 1 : 0)).join('\n');
+      if (my === referencesRequest) references = {
+        operation: 'compare-symbol', symbol: item.name, base, current: revision,
+        before: slice(other.content, matches[0]), after: slice(content, item),
+      };
     } catch (err) {
       if (my === referencesRequest) referencesError = err.message;
     } finally {
@@ -409,15 +579,16 @@
     let prev = null;
     return r.lines.map((l, index) => {
       const c = r.commits[l.sha];
-      const first = l.sha !== prev;
-      prev = l.sha;
+      const origin = `${l.sha}:${l.filename || ''}`;
+      const first = origin !== prev;
+      prev = origin;
       const age = max > min ? (c.time - min) / (max - min) : 1;
       const uncommitted = /^0+$/.test(l.sha);
       const when = c.time ? new Date(c.time * 1000).toISOString() : '';
       const info = first
-        ? `<span class="b-sha" data-sha="${l.sha}">${uncommitted ? 'uncommitted' : l.sha.slice(0, 7)}</span> <span>${esc(c.author || '')}</span> <span class="opacity-50">${when ? esc(relTime(when)) : ''}</span>`
+        ? `<span class="b-sha" data-sha="${l.sha}">${uncommitted ? 'uncommitted' : l.sha.slice(0, 7)}</span> <span>${esc(c.author || '')}</span> <span class="opacity-50">${when ? esc(relTime(when)) : ''}</span>${l.filename && l.filename !== selected ? ` <span class="opacity-70">${esc(l.filename)}:${l.origLine}</span>` : ''}`
         : '';
-      const title = uncommitted ? 'Not committed yet' : `${c.summary || ''}\n${c.author} — ${when ? fmtDate(when) : ''}`;
+      const title = uncommitted ? 'Not committed yet' : `${c.summary || ''}\n${c.author} — ${when ? fmtDate(when) : ''}\nOrigin: ${l.filename || selected}:${l.origLine}`;
       return `<tr class="${first ? 'b-first' : ''}"><td class="blame-info" title="${esc(title)}" style="--age:${age.toFixed(2)}">${info}</td><td class="ln">${l.line}</td><td class="code">${code[index] || ' '}</td></tr>`;
     }).join('');
   }
@@ -475,6 +646,7 @@
         <input class="input input-xs w-36" list="files-revs" title="Revision (branch, tag, SHA, or WORKTREE)" bind:value={revInput} onchange={changeRev} />
         <datalist id="files-revs"><option value="WORKTREE"></option><option value="HEAD"></option>{#each refNames() as n (n)}<option value={n}></option>{/each}</datalist>
         <input type="search" class="input input-xs flex-1" placeholder="Find file…" bind:value={query} />
+        <button class="btn btn-xs" onclick={() => modal({ title: 'Investigations', wide: true, component: Investigations, props: { path: selected, revision: resolvedRev, line: symbol?.line || highlight, symbol: symbol?.value }, actions: [{ label: 'Close', primary: true }] })}>Investigations</button>
         <button class="btn btn-xs" title="Knowledge for the whole repository" onclick={() => { selected = null; knowledgePath = ''; }}>Knowledge</button>
       </div>
       <div class="pane-scroll py-1 text-[12.5px]">
@@ -503,6 +675,11 @@
           <Badge>{rev}</Badge>
           <div class="flex-1"></div>
           <Toggle label="Blame" bind:checked={blame} onchange={() => openFile(selected)} />
+          {#if blame}
+            <Toggle label="Ignore whitespace" bind:checked={blameIgnoreWs} onchange={() => openFile(selected)} />
+            <Toggle label="Find copies" bind:checked={blameCopies} onchange={() => openFile(selected)} />
+            <Toggle label="Ignore listed commits" bind:checked={blameIgnoreRevs} onchange={() => openFile(selected)} />
+          {/if}
           {#if view?.content != null && !blame}
             <select class="select select-xs" aria-label="Code intelligence action" bind:value={operation} disabled={referencesLoading}>
               <option value="references">References</option>
@@ -517,7 +694,16 @@
             </select>
             <button class="btn btn-xs" disabled={!symbol || referencesLoading} title="Select a symbol in the file first" onclick={findReferences}>{referencesLoading ? 'Analyzing…' : 'Analyze symbol'}</button>
             <button class="btn btn-xs" disabled={!symbol || !inspection || referencesLoading} title="Track the selected method or function through Git history" onclick={showHistory}>Symbol history</button>
+            <button class="btn btn-xs" disabled={!symbol || !inspection || referencesLoading} title="Compare this symbol with another revision" onclick={compareSymbol}>Compare symbol</button>
             <button class="btn btn-xs" disabled={referencesLoading || !/\.(ts|tsx)$/i.test(selected)} title="Compare explicit public TypeScript signatures against a revision" onclick={compareApi}>API changes</button>
+            {#if /\.(?:[cm]?[jt]sx?)$/i.test(selected)}<button class="btn btn-xs" disabled={referencesLoading} onclick={() => loadProjectInfo('dependencyGraph')}>Dependencies</button>{/if}
+            {#if /\.(?:[cm]?ts|html)$/i.test(selected)}<button class="btn btn-xs" disabled={referencesLoading} onclick={() => loadProjectInfo('angularExplorer')}>Angular explorer</button>{/if}
+            <button class="btn btn-xs" disabled={coverageLoading} onclick={loadCoverage}>{coverageLoading ? 'Loading coverage…' : 'Load coverage'}</button>
+            {#if coverage}<button class="btn btn-xs" onclick={() => coverage = null}>Hide coverage</button>{/if}
+            {#if rev === 'WORKTREE'}
+              <button class="btn btn-xs" disabled={referencesLoading} onclick={() => runTests()}>Run tests</button>
+              {#if /\.(html|ts)$/i.test(selected)}<button class="btn btn-xs" disabled={referencesLoading} onclick={checkAccessibility}>Accessibility lint</button>{/if}
+            {/if}
           {/if}
           <button class="btn btn-xs" onclick={() => knowledgePath = selected}>Knowledge</button>
           <button class="btn btn-xs btn-soft btn-primary" onclick={() => navigate('filehistory', { path: selected, ref: rev === 'WORKTREE' ? undefined : rev })}>▶ Play history</button>
@@ -544,9 +730,18 @@
           </div>
         {:else}
           {#if view.content != null}
+            {#if coverageError}<div class="p-2"><ErrorBox message={coverageError} /></div>{/if}
+            {#if coverage}<p class="p-2 text-xs">LCOV line coverage: green = covered, red = uncovered. The report may be stale; unmarked lines have no coverage data.</p>{/if}
             <div class="p-2 text-xs opacity-70">Select a symbol and choose an analysis. {rev === 'WORKTREE' ? 'Results use the working tree.' : 'Results use an isolated snapshot of this revision; rename is available only in the working tree.'} Results depend on the language server's project analysis.</div>
+            {#if supportedFile(selected)}
+              <div class="px-2 pb-1 text-xs">
+                <button class="btn btn-xs" disabled={inspectionLoading} onclick={() => inspectFile(selected, view.content, resolvedRev, true)}>Refresh analysis</button>
+                <span class="opacity-70">{inspectionCached ? 'Using cached inspection. ' : ''}Inspections are cached for this browser tab; changes in other project files may require a refresh.</span>
+              </div>
+            {/if}
             {#if inspectionLoading}<div class="px-2 text-xs opacity-70">Loading outline, reference counts and diagnostics…</div>{/if}
             {#if inspectionError}<div class="p-2"><ErrorBox message={inspectionError} /></div>{/if}
+            {#if inspectionCacheWarning}<div class="p-2"><ErrorBox message={inspectionCacheWarning} /></div>{/if}
             {#if inspection}
               <div class="p-2 border-b border-base-300 text-xs">
                 {#if inspection.scope}<p class="opacity-70">{inspection.scope}</p>{/if}
@@ -581,6 +776,49 @@
                   <p class="text-xs opacity-70">TypeScript syntax comparison for this file only. Inferred types, inherited members, re-exports and external consumers are not analyzed.</p>
                   {#if references.reexports}<p>Re-exports were detected and are not compared.</p>{/if}
                   <ul>{#each references.changes as change (`${change.kind}:${change.name}`)}<li>{change.kind}: {change.name}</li>{:else}<li>No explicit signature changes found.</li>{/each}</ul>
+                {:else if references.operation === 'dependencyGraph'}
+                  <b>Dependencies: {selected}</b>
+                  <p class="text-xs opacity-70">Static relative JavaScript/TypeScript imports only. Aliases, packages, dynamic patterns and unsupported languages are not resolved; {references.unresolved} relative import(s) could not be resolved. Cycles are limited to 30 and may be incomplete.</p>
+                  {#each references.notices as notice}<p class="text-xs">{notice}</p>{/each}
+                  <div class="grid grid-cols-2 gap-2 text-xs">
+                    <div><b>Imports</b><ul>{#each references.imports as file}<li><button class="link text-left" onclick={() => navigate('files', { rev: references.revision, path: file })}>{file}</button></li>{:else}<li>None resolved.</li>{/each}</ul></div>
+                    <div><b>Imported by</b><ul>{#each references.importers as file}<li><button class="link text-left" onclick={() => navigate('files', { rev: references.revision, path: file })}>{file}</button></li>{:else}<li>None resolved.</li>{/each}</ul></div>
+                  </div>
+                  <details><summary>Detected cycles ({references.cycles.length})</summary>{#each references.cycles as cycle}<p class="text-xs break-all">{cycle.join(' → ')}</p>{:else}<p class="text-xs">No cycles detected in scanned files.</p>{/each}</details>
+                {:else if references.operation === 'angularExplorer'}
+                  <b>Angular explorer</b>
+                  <p class="text-xs opacity-70">Static metadata and template matches only; complex selectors, dynamic templates, project boundaries and module scope can make results incomplete or produce false positives.</p>
+                  {#each references.notices as notice}<p class="text-xs">{notice}</p>{/each}
+                  {#each references.targets as item, i (i)}
+                    <div class="mt-2 text-xs">
+                      <b>{item.kind}: {item.name}</b> {item.selector || '(dynamic selector)'}
+                      <div><button class="link" onclick={() => navigate('files', { rev: references.revision, path: item.path, line: item.line })}>{item.path}:{item.line}</button></div>
+                      {#if item.hasInlineTemplate}<p>Inline template in component file.</p>{/if}
+                      {#if item.hasInlineStyles}<p>Inline styles in component file.</p>{/if}
+                      {#if item.templatePath}<div>Template: {#if item.templateAvailable}<button class="link" onclick={() => navigate('files', { rev: references.revision, path: item.templatePath })}>{item.templatePath}</button>{:else}{item.templatePath} (unavailable){/if}</div>{/if}
+                      {#each item.styles as style}<div>Style: {#if style.available}<button class="link" onclick={() => navigate('files', { rev: references.revision, path: style.path })}>{style.path}</button>{:else}{style.path} (unavailable){/if}</div>{/each}
+                      {#each item.imports as file}<div>Import: <button class="link" onclick={() => navigate('files', { rev: references.revision, path: file })}>{file}</button></div>{/each}
+                      {#if item.unresolvedImports}<p>{item.unresolvedImports} relative import(s) not resolved in the scanned TypeScript files.</p>{/if}
+                    </div>
+                  {/each}
+                  <details open><summary>Approximate template usages ({references.usage.length})</summary><ul class="text-xs">{#each references.usage as usage, i (i)}<li><button class="link text-left" onclick={() => navigate('files', { rev: references.revision, path: usage.path, line: usage.line })}>{usage.name} — {usage.path}:{usage.line}</button></li>{:else}<li>No static matches found in scanned templates.</li>{/each}</ul></details>
+                {:else if references.operation === 'test-run'}
+                  <b>Test command: {references.command}</b>
+                  <p>{references.reason || (references.code === 0 ? 'Command completed successfully.' : `Command failed (${references.signal || `exit code ${references.code}`}).`)}</p>
+                  <p class="text-xs opacity-70">Output is limited to 1 MiB. Commands can change files; refresh the view afterward. Child processes may continue after a timeout.</p>
+                  <pre class="whitespace-pre-wrap break-all text-xs max-h-80 overflow-auto">{references.stdout}{references.stderr ? `\n${references.stderr}` : ''}</pre>
+                {:else if references.operation === 'accessibility'}
+                  <b>Project accessibility lint</b>
+                  <p class="text-xs opacity-70">Only enabled, recognized accessibility rules are shown; this is not a complete accessibility audit. {references.rules.length} rule(s) enabled.</p>
+                  {#if references.warning}<p class="text-xs whitespace-pre-wrap">{references.warning}</p>{/if}
+                  <ul>{#each references.diagnostics as problem, i (i)}<li><button class="link text-left" onclick={() => goToLine(problem.line)}>{problem.line}:{problem.column} {problem.message} ({problem.rule})</button></li>{:else}<li>No accessibility diagnostics reported by the enabled rules.</li>{/each}</ul>
+                {:else if references.operation === 'compare-symbol'}
+                  <b>Compare {references.symbol}</b>
+                  <p class="text-xs opacity-70">Matched by name and container in the same file. The outline may exclude decorators and comments; renamed or moved symbols are not followed.</p>
+                  <div class="grid grid-cols-2 gap-2">
+                    <div class="min-w-0"><b>{references.base}</b><pre class="overflow-auto text-xs">{@html highlightCode(references.before, selected)}</pre></div>
+                    <div class="min-w-0"><b>{references.current}</b><pre class="overflow-auto text-xs">{@html highlightCode(references.after, selected)}</pre></div>
+                  </div>
                 {:else if references.operation === 'workspace'}
                   <b>Workspace symbols: {references.query}</b>
                   {#if references.scope}<p class="text-xs opacity-70">{references.scope}</p>{/if}
@@ -617,7 +855,7 @@
                 {#if references.scope}<p>{references.scope}</p>{/if}
                 <p class="text-xs opacity-70">{references.operation === 'tests' ? 'Tests are identified by file names and paths, not coverage. Direct references and up to two caller levels are considered.' : references.operation === 'impact' ? 'Up to two caller levels are shown; this is not an exhaustive dependency graph.' : 'References can include imports as well as calls. Dynamic or unresolved uses may be missing.'}</p>
                 <ul>{#each references.references as ref, index (`${ref.path}:${ref.line}:${ref.column}:${index}`)}
-                  <li style:padding-left="{Math.max(0, (ref.depth || 1) - 1) * 16}px"><button class="link text-left" onclick={() => navigate('files', { rev: references.revision || 'WORKTREE', path: ref.path, line: ref.line })}>{ref.name ? (references.operation === 'callees' ? `${ref.via} → ${ref.name} — ` : `${ref.name} → ${ref.via} — `) : ''}{ref.path}:{ref.line}:{ref.column}{ref.calls != null ? ` (${ref.calls} call sites)` : ''}</button></li>
+                  <li style:padding-left="{Math.max(0, (ref.depth || 1) - 1) * 16}px"><button class="link text-left" onclick={() => navigate('files', { rev: references.revision || 'WORKTREE', path: ref.path, line: ref.line })}>{ref.name ? (references.operation === 'callees' ? `${ref.via} → ${ref.name} — ` : `${ref.name} → ${ref.via} — `) : ''}{ref.path}:{ref.line}:{ref.column}{ref.calls != null ? ` (${ref.calls} call sites)` : ''}</button>{#if references.operation === 'tests' && rev === 'WORKTREE'} <button class="btn btn-ghost btn-xs" onclick={() => runTests(ref.path)}>Run…</button>{/if}</li>
                 {/each}</ul>
                 <button class="btn btn-xs mt-2" disabled={ownersLoading} onclick={loadOwners}>{ownersLoading ? 'Loading knowledge…' : 'Show knowledge for these files'}</button>
                 {#if ownersError}<ErrorBox message={ownersError} />{/if}
@@ -631,7 +869,7 @@
             </section>
             {/if}
           {/if}
-          <div bind:this={contentRoot}><ContentView text={view.content} path={selected} {highlight} counts={inspection?.counts || []} onCount={selectCount} onHover={showHover} onSelect={(value) => symbol = value} /></div>
+          <div bind:this={contentRoot}><ContentView text={view.content} path={selected} {highlight} counts={inspection?.counts || []} {coverage} onCount={selectCount} onHover={showHover} onSelect={(value) => symbol = value} /></div>
           {#if hover}
             <div class="fixed z-50 pointer-events-none max-w-lg max-h-60 overflow-auto rounded-box border border-base-300 bg-base-100 shadow-lg p-2 text-xs whitespace-pre-wrap" style:left="{Math.max(0, Math.min(hover.x + 12, window.innerWidth - 360))}px" style:top="{Math.max(0, Math.min(hover.y + 16, window.innerHeight - 200))}px" role="status">{hover.loading ? 'Loading type information…' : hover.error || hover.text}</div>
           {/if}

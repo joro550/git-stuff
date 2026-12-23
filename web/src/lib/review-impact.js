@@ -10,3 +10,11 @@ export function changedSymbols(diff, symbols) {
     hasRemoved: hunks.some((hunk) => hunk.lines.some((line) => line.t === '-')),
   };
 }
+
+export function addedLineCoverage(diff, coverage) {
+  const added = parseDiff(diff).flatMap((file) => file.hunks)
+    .flatMap((hunk) => hunk.lines.filter((line) => line.t === '+').map((line) => line.n));
+  const covered = added.filter((line) => Object.hasOwn(coverage, line) && coverage[line] > 0).length;
+  const uncovered = added.filter((line) => Object.hasOwn(coverage, line) && coverage[line] === 0).length;
+  return { covered, uncovered, unknown: added.length - covered - uncovered };
+}

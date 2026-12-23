@@ -1,6 +1,6 @@
 <script>
   import { renderContent } from '../lib/diff.js';
-  let { text, path = null, highlight = null, onSelect = null, counts = [], onCount = null, onHover = null } = $props();
+  let { text, path = null, highlight = null, onSelect = null, counts = [], onCount = null, onHover = null, coverage = null } = $props();
   let el = $state();
   let hoverTimer;
   $effect(() => () => clearTimeout(hoverTimer));
@@ -8,6 +8,15 @@
     if (!el || text == null) return;
     renderContent(el, text, { highlight, path });
     const rows = [...el.querySelectorAll('.content-table tr')];
+    if (coverage) {
+      for (const row of rows) {
+        const line = Number(row.querySelector('td.ln')?.textContent);
+        if (!Object.hasOwn(coverage, line)) continue;
+        const cell = row.querySelector('td.ln');
+        cell.classList.add(coverage[line] > 0 ? 'bg-success/30' : 'bg-error/30');
+        cell.title = coverage[line] > 0 ? `Covered (${coverage[line]} hits)` : 'Uncovered';
+      }
+    }
     for (const item of counts) {
       const row = rows[item.line - 1];
       if (!row) continue;

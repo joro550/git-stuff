@@ -15,6 +15,9 @@ import { reviewTemplateMethods } from './review-templates.js';
 import { symbolReferences, applySymbolRename } from './code-intelligence.js';
 import { symbolHistory } from './symbol-history.js';
 import { apiChanges } from './api-changes.js';
+import { fileCoverage } from './coverage.js';
+import { angularAccessibility, runProjectTests } from './project-tools.js';
+import { angularExplorer, dependencyGraph } from './project-explorer.js';
 import {
   FS, LOG_FORMAT, parseLog, parseStatus, parseBranches, BRANCH_FIELDS,
   parseWorktrees, parseBlame, parseNameStatusZ, parseNumstatZ, parseLsTree, parseRemotes,
@@ -857,6 +860,11 @@ export const repoMethods = {
   symbolHistory,
   applySymbolRename,
   apiChanges,
+  fileCoverage,
+  runProjectTests,
+  angularAccessibility,
+  angularExplorer,
+  dependencyGraph,
   codeKnowledge,
   codeKnowledgeHistory,
   reviewKnowledge,
@@ -908,6 +916,8 @@ export const repoMethods = {
     if (!p.path) throw new Error('Missing path');
     const args = ['blame', '--porcelain', '-M'];
     if (bool(p.ignoreWs)) args.push('-w');
+    if (bool(p.detectCopies)) args.push('-C', '-C');
+    if (bool(p.ignoreRevs)) args.push('--ignore-revs-file=.git-blame-ignore-revs');
     if (p.rev && p.rev !== 'WORKTREE') args.push(safeRef(p.rev));
     args.push('--', p.path);
     return parseBlame(await gitOut(cwd, args, { timeout: 5 * 60 * 1000 }));
