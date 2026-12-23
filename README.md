@@ -1,6 +1,6 @@
 # gitstuff
 
-A local web UI for working with Git repositories, written in Node.js with **zero runtime dependencies**
+A local web UI for working with Git repositories, written in Node.js
 and styled with [daisyUI](https://daisyui.com) + Tailwind CSS.
 Point it at a folder and get branches, worktrees, history, file playback, staging, rebasing and more.
 
@@ -12,7 +12,7 @@ node bin/gitstuff.js                       # pick a repo in the UI
 Options: `--port <n>` (default 4567, falls back to the next free port), `--no-open` (don't launch the browser).
 Install globally with `npm link` to get a `gitstuff` command.
 
-Requirements: Node 18+ and `git` on your `PATH`. Everything runs through your own git, so your config,
+Requirements: Node 20.19+, 22.12+ or 24+, npm dependencies, and `git` on your `PATH`. Everything runs through your own git, so your config,
 hooks, credential helpers and SSH keys all apply.
 
 ## Features
@@ -27,7 +27,7 @@ hooks, credential helpers and SSH keys all apply.
 | **Worktrees** | Manage worktrees and create task workspaces with a live development container and persistent dependency volumes |
 | **File history player** | Pick a file, then play through each revision like a video: ⏮ ◀ ▶ ⏭, speed control, slider and timeline; the whole file or changes only, scrolls to each change, follows renames; ← → Space keyboard controls |
 | **Files** | Browse the tree at any revision or the working tree, view content, **blame** with age heat, jump to commits, estimate code knowledge, and find semantic references in the working tree |
-| **Search** | `git grep` across the working tree or any revision, regex / case / whole word, path filter |
+| **Search** | `git grep`, opt-in SQLite code and commit indexes across selected repositories, and Tree-sitter structural patterns |
 | **Stashes** | Create (incl. untracked / staged only / keep index), view files & diffs, apply, pop, drop, branch from stash |
 | **Tags & remotes** | Create annotated/lightweight tags, push, delete locally/remotely; add / rename / edit / prune remotes, open remote in browser |
 | **Compare** | Ahead/behind commits and three-dot file diff between any two refs |
@@ -43,6 +43,57 @@ Code views and diffs highlight supported languages based on the file name. Unkno
 snippets over 256K UTF-16 code units and lines over 10,000 code units are shown as plain text; search snippets
 and individual diff hunks do not have syntax context outside the displayed text. Conflict results
 remain editable as text, with an optional highlighted preview.
+
+## Search and local plugins
+
+**Search → Indexed search** builds snapshots only when requested, for the selected recent repositories.
+The SQLite FTS index contains tracked and non-ignored untracked working-tree text and commit messages
+from branches, tags and HEAD. It is stored under `~/.gitstuff-search` (or `.gitstuff-search` under
+`GITSTUFF_HOME`) and can contain sensitive data. Files are created with owner-only permissions on
+Unix; on Windows they inherit directory ACLs. Rebuild to refresh a stale snapshot or remove selected
+indexes from the UI. A search treats its input as a tokenized phrase, not a substring or a regex.
+Locations can be stale. Each repository considers at most 2,000 files, 128 KiB per file, 4 MiB of
+source, 30,000 lines, 4,000 characters per line and 2,000 commits. Databases are limited to 32 MiB,
+and results to 100 per repository. Skips are reported; indexing is not a complete audit.
+Concurrent changes from separate gitstuff processes are not serialized.
+
+**Structural search** matches code-like Tree-sitter patterns against the working tree or a Git
+revision. Try TypeScript `console.log($VALUE)`, JavaScript `fetch($URL)`, Python `print($VALUE)`,
+or CSS `color: $VALUE;`;
+`$$$ARGS` can match multiple arguments. Choose JavaScript/JSX, TypeScript, TSX, Python, Go, Rust,
+HTML or CSS. This is syntax matching, not type or semantic analysis. Up to 500 matching-language
+files, 256 KiB per file, 12 MiB in total and 500 results are scanned, with skipped files reported.
+The search runs in a worker with a 30-second limit.
+
+### WASI plugins
+
+In Files or Review, open **WASI plugins** in Code insights, select a plugin, and confirm each run.
+Install [Wasmtime](https://wasmtime.dev/) version 52 or newer on the server's PATH, or set
+`GITSTUFF_WASMTIME` to its executable before starting gitstuff. Wasmtime is not bundled.
+The confirmation identifies the repository, revision and selected file. Only that file's complete
+content (at most 64 KiB) is sent via stdin; changed files must be reopened. Plugins do not edit files.
+
+Two bundled, working examples are provided: **Angular: review bypassSecurityTrustHtml** flags lines
+containing `bypassSecurityTrustHtml`, and **TypeScript: review @ts-ignore** flags lines containing
+`@ts-ignore`. These are deliberately simple lexical checks: comments and strings may be flagged,
+and neither verifies safety or understands Angular or TypeScript syntax. Their readable WebAssembly
+text generator is `scripts/build-wasi-examples.js`; run `npm run build:plugins` after modifying it.
+
+Install another core WASI preview 1 `.wasm` file with **Install .wasm**, specifying its absolute
+local path. The registry stores the path and hash in `~/.gitstuff-plugins.json` (or under
+`GITSTUFF_HOME`); the file is not copied and changes require removal and reinstallation. A plugin
+registry change from another gitstuff process can overwrite a concurrent change. A plugin
+reads UTF-8 source from stdin and emits zero or more UTF-8 lines to stdout in the format
+`line<TAB>severity<TAB>message`, with a one-based line number, severity `info`, `warning` or
+`error`, and a message of at most 1,000 characters without tabs or newlines. Invalid findings,
+more than 200 findings, failures and traps are reported. Stderr is displayed and may contain data.
+
+Wasmtime receives no filesystem, network or environment grants, and runs with a five-second timeout,
+fuel, linear-memory, stack, table and output limits; only two plugin runs can be active at once.
+The module is limited to 1 MiB and precompiled native Wasmtime artifacts are rejected. The limits
+apply to guest execution and do not fully bound Wasmtime's compilation overhead. Sandboxes can have
+vulnerabilities, and plugin output can expose the selected source: install and run only trusted
+plugins. Wasmtime itself executes with your user permissions. Plugins are not automatically run.
 
 ## Pull request reviews
 

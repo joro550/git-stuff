@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { git, gitOut, safeRef } from './git.js';
 import { loadStore as loadState, saveStore as saveState } from './store.js';
+import { searchIndexes } from './search-index.js';
+import { listWasiPlugins, installWasiPlugin, removeWasiPlugin } from './wasi-plugins.js';
 
 const knownRepos = new Map();
 
@@ -46,6 +48,10 @@ function windowsDrives() {
 }
 
 export const appMethods = {
+  searchIndexes,
+  listWasiPlugins,
+  installWasiPlugin,
+  removeWasiPlugin,
   async openRepo(p) {
     const top = await resolveRepo(p.path);
     await addRecent(top);

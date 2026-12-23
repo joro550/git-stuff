@@ -4,6 +4,7 @@
   import { confirmDialog, copyText, formDialog, toast } from '../lib/ui.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
   import ErrorBox from './ErrorBox.svelte';
+  import WasiPlugins from './WasiPlugins.svelte';
 
   let { path, content, revision, repo, baseRevision = 'HEAD', basePath = null } = $props();
   let busy = $state(false);
@@ -160,6 +161,7 @@
     <button class="btn btn-xs" disabled={busy} onclick={() => analyze('testSuggestions')}>Suggest tests</button>
     <button class="btn btn-xs" disabled={busy} onclick={() => analyze('deadCodeCandidates')}>Dead-code candidates</button>
     <button class="btn btn-xs" disabled={busy} onclick={findDuplicates}>Find duplicates</button>
+    <WasiPlugins {repo} {path} {content} {revision} />
     {#if revision === 'WORKTREE'}
       <button class="btn btn-xs" disabled={busy || executionId && execution?.state !== 'exited'} onclick={start}>Visualize Node test</button>
       <button class="btn btn-xs" disabled={busy} onclick={profileCpu}>Profile Node CPU</button>

@@ -18,6 +18,9 @@ import { apiChanges } from './api-changes.js';
 import { semanticDiff, testSuggestions, deadCodeCandidates } from './code-insights.js';
 import { duplicateCode } from './duplicate-code.js';
 import { runCpuProfile } from './cpu-profile.js';
+import { structuralSearch } from './structural-search.js';
+import { buildSearchIndex, searchIndexStatus, clearSearchIndex } from './search-index.js';
+import { runWasiPlugin } from './wasi-plugins.js';
 import { startExecution, executionStatus, controlExecution } from './execution-visualizer.js';
 import { fileCoverage } from './coverage.js';
 import { angularAccessibility, runProjectTests } from './project-tools.js';
@@ -877,6 +880,11 @@ export const repoMethods = {
   deadCodeCandidates,
   duplicateCode,
   runCpuProfile,
+  structuralSearch,
+  buildSearchIndex,
+  searchIndexStatus,
+  clearSearchIndex,
+  runWasiPlugin,
   startExecution,
   executionStatus,
   controlExecution,

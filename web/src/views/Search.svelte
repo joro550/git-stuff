@@ -12,8 +12,10 @@
   import Spinner from '../components/Spinner.svelte';
   import Empty from '../components/Empty.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
+  import AdvancedSearch from '../components/AdvancedSearch.svelte';
 
   let { params } = $props();
+  let mode = $state('grep');
   let q = $state(params.q || '');
   let glob = $state('');
   let rev = $state(params.rev || 'WORKTREE');
@@ -79,6 +81,14 @@
 </script>
 
 <div class="pane">
+  <div class="pane-toolbar">
+    <button class={['btn btn-sm', { 'btn-active': mode === 'grep' }]} onclick={() => mode = 'grep'}>Git grep</button>
+    <button class={['btn btn-sm', { 'btn-active': mode === 'indexed' }]} onclick={() => mode = 'indexed'}>Indexed search</button>
+    <button class={['btn btn-sm', { 'btn-active': mode === 'structural' }]} onclick={() => mode = 'structural'}>Structural search</button>
+  </div>
+  {#if mode !== 'grep'}
+    {#key mode}<AdvancedSearch {mode} />{/key}
+  {:else}
   <div class="pane-toolbar flex-wrap">
     <input type="search" class="input input-sm flex-1 min-w-60" placeholder="Search code (git grep)…" bind:value={q} onkeydown={onEnter} />
     <input class="input input-sm w-52" placeholder="Path filter e.g. *.js or src/" bind:value={glob} onkeydown={onEnter} />
@@ -126,4 +136,5 @@
       {/each}
     {/if}
   </div>
+  {/if}
 </div>
