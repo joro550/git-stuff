@@ -78,6 +78,10 @@ export function notificationsUrl() {
   return `/api/notifications/stream?token=${encodeURIComponent(TOKEN)}`;
 }
 
+export function dockerLogsUrl(repo, id) {
+  return `/api/docker/logs/stream?token=${encodeURIComponent(TOKEN)}&repo=${encodeURIComponent(repo)}&id=${encodeURIComponent(id)}`;
+}
+
 export function blobUrl(rev, path) {
   return `/api/blob?token=${encodeURIComponent(TOKEN)}&repo=${encodeURIComponent(app.repo)}&rev=${encodeURIComponent(rev)}&path=${encodeURIComponent(path)}`;
 }

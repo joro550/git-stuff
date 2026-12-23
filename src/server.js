@@ -10,6 +10,7 @@ import { git } from './git.js';
 import { notifyAppMethods, serveNotifications } from './notify.js';
 import { withUndo } from './undo.js';
 import { dashboardAppMethods } from './dashboard.js';
+import { serveDockerLogs } from './docker-logs.js';
 
 Object.assign(repoMethods, forgeMethods);
 Object.assign(appMethods, forgeAppMethods);
@@ -79,6 +80,10 @@ export function createServer({ initialRepo = null } = {}) {
 
         if (req.method === 'GET' && url.pathname === '/api/blob') return serveBlob(url, res);
         if (req.method === 'GET' && url.pathname === '/api/notifications/stream') return serveNotifications(req, res);
+        if (req.method === 'GET' && url.pathname === '/api/docker/logs/stream') {
+          const cwd = await resolveRepo(url.searchParams.get('repo'));
+          return await serveDockerLogs(cwd, url.searchParams.get('id'), req, res);
+        }
         if (req.method !== 'POST') return send(res, 405, JSON.stringify({ ok: false, error: 'Method not allowed' }));
 
         const method = url.pathname.slice(5);

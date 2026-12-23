@@ -32,6 +32,7 @@ hooks, credential helpers and SSH keys all apply.
 | **Tags & remotes** | Create annotated/lightweight tags, push, delete locally/remotely; add / rename / edit / prune remotes, open remote in browser |
 | **Compare** | Ahead/behind commits and three-dot file diff between any two refs |
 | **Review** | Review GitHub, GitLab and Azure DevOps pull requests, save draft comments and suggest changes, filter reviews, inspect PR dependencies and checks, request changes, approve and complete |
+| **Docker** | Run a commit, branch or PR with a Dockerfile template or Compose; manage previews, logs, containers and images |
 | **Reflog** | Every position HEAD has been at — recover from bad resets and rebases |
 | **Insights** | Commit counts, contributors, commits per month, weekday × hour heatmap, hotspot files, repo size, `git gc` |
 | **Console & activity** | Run any git command; log of every mutating command gitstuff ran |
@@ -169,27 +170,55 @@ The Files view also offers:
   when its language server provides an outline. Renamed or moved symbols are not followed.
 - **Investigations**, which saves file or symbol locations and notes privately in this browser.
 
-### Run a revision in Docker
+## Run a revision in Docker
 
 Open **Docker** in the sidebar, or choose **Run in Docker** from a commit or pull request. Create
-and save named Dockerfile templates locally in this browser, per repository. The app supplies the
+and save named Dockerfile templates locally in this browser, per repository. Node, Angular, .NET and
+Python starters are examples and must be adapted to your project. The app supplies the
 selected commit as the build context, so a Dockerfile can use `COPY . .` without cloning or embedding
 Git credentials. Gitstuff does not inject credentials, but secrets committed to the repository are
-included in the context. The example is for Node; change its commands and base image to fit your project.
-Choose a branch, tag or commit, or an exact pull-request head. PR resolution may fetch the head
+included in the context. Choose a branch, tag or commit, or an exact pull-request head. PR resolution may fetch the head
 from the configured remote after confirmation; if the head has changed, select it again.
 
-The Docker CLI and daemon must be accessible to the gitstuff server. Builds use `git archive`:
-uncommitted and untracked files are excluded, Git archive export attributes apply, and submodule
-contents and Git LFS objects are not downloaded. TCP port mappings are optional and bind to
-`127.0.0.1` on the Docker host. Images and containers remain on that host; the Docker view can
-show logs, stop and remove its own containers. Build output is capped, and a server restart loses
-in-progress build status. Remove unused images with Docker tools.
+The Docker CLI and daemon must be accessible to the gitstuff server; Compose additionally needs
+`docker compose` and `tar` on PATH. Builds use `git archive`: uncommitted and untracked files are
+excluded, Git export attributes apply, submodule contents and Git LFS objects are not downloaded,
+and contexts are limited to 30,000 files and 512 MiB. Compose snapshots reject symbolic links and
+unsafe paths. Single-container TCP mappings bind to `127.0.0.1` on the Docker host; use
+`auto:3000` to assign a free host port. Compose ports and bindings are defined in the Compose file.
+
+Single-container runs support CPU and memory limits and an optional health-check command executed
+inside the container. Docker's health state appears when available; the command and any shell or
+utilities it needs must exist in the image. The Docker view can stream and filter logs, show
+available health and port information, open links and display two sandboxed previews. Apps may
+block framing or require capabilities blocked by the sandbox; use Open instead. Preview links use
+localhost by default, with a configurable host and HTTP/HTTPS scheme. Remote Docker hosts may
+require a tunnel; changing the link alone does not expose a localhost-bound port.
+
+Compose can use a file from the selected commit or text entered in the editor. Optionally select
+a primary service to build using the Dockerfile template; other buildable services use their Compose
+configuration. Each run has an isolated project and source snapshot, which persists while the
+project exists so bind mounts keep working. Stop or remove app-created projects in the Docker view;
+removal preserves named volumes. The view also lists app-managed images and removes unused managed
+tags after checking for containers. It does not remove other images or volumes. Build output is
+capped and a server restart loses in-progress build status.
+
+Save named run profiles in this browser for configuration including templates, Compose text and
+ordinary environment variables. Enter secrets separately for each run; secret fields are not saved
+in profiles. Both kinds of variables are sent through a temporary local environment file, normally
+deleted after startup; a crash can leave that file behind. Docker inspection and application logs
+may reveal environment values, and Compose or build configuration can deliberately write them into
+images or files. Exact secret values are redacted from build output on a best-effort basis, but
+transformed values and application logs are not protected. For Compose, reference supplied variables
+in the configuration. Never put secrets in templates, Compose text, normal profile variables or logs.
 
 The context and template are sent to the Docker daemon, which may be remote. Building and running
 executes the supplied Dockerfile and repository code, can use the network, and may pull images.
+Compose can mount and modify host files and expose ports beyond localhost, depending on its config.
 Docker is not a security boundary for untrusted code; review the template,
-source and requested ports before confirming. Do not put secrets in saved templates or build logs.
+source, Compose configuration and requested ports before confirming.
+
+## More code knowledge
 
 In Blame, **Ignore whitespace**, **Find copies** and **Ignore listed commits** ask Git to trace
 through formatting or copied code. The last option uses the working tree's
