@@ -24,7 +24,7 @@ hooks, credential helpers and SSH keys all apply.
 | **History** | Commit graph across all branches or any ref, search by message/SHA, author, path, or code added/removed (`-S`), first-parent / no-merges, full commit details with per-file diffs, branches containing a commit |
 | **Commit actions** | Checkout, branch / tag here, cherry-pick, revert, reset (soft/mixed/keep/hard), merge, **visual interactive rebase** (pick / reword / edit / squash / fixup / drop / drag to reorder) |
 | **Branches** | Local & remote with upstream, ahead/behind, merged and "gone" status; checkout, create, rename, delete (local & remote), set/unset upstream, fast-forward without checkout, merge, rebase, compare; bulk-delete merged or gone branches |
-| **Worktrees** | List with dirty state, add (new branch / existing / detached), remove, lock, move, prune, open a worktree in gitstuff, reveal in Explorer |
+| **Worktrees** | Manage worktrees and create task workspaces with a live development container and persistent dependency volumes |
 | **File history player** | Pick a file, then play through each revision like a video: ⏮ ◀ ▶ ⏭, speed control, slider and timeline; the whole file or changes only, scrolls to each change, follows renames; ← → Space keyboard controls |
 | **Files** | Browse the tree at any revision or the working tree, view content, **blame** with age heat, jump to commits, estimate code knowledge, and find semantic references in the working tree |
 | **Search** | `git grep` across the working tree or any revision, regex / case / whole word, path filter |
@@ -193,6 +193,33 @@ The Files view also offers:
 - **Compare symbol**, which shows the same named method or function side by side at another revision
   when its language server provides an outline. Renamed or moved symbols are not followed.
 - **Investigations**, which saves file or symbol locations and notes privately in this browser.
+
+## Task workspaces
+
+In **Worktrees**, choose **Create task workspace** to create a branch and a new worktree with a
+single development container. Select a saved Dockerfile or edit the Node starter, then specify
+setup and development commands, dependency paths and optional `host:container` ports (`auto`
+chooses a host port). The Dockerfile is built from the committed revision; the container mounts the
+live worktree read-write at `/workspace` and runs the commands with `/bin/sh`. Setup runs on every
+start, so it should be safe to repeat. The image must contain `/bin/sh`.
+
+Dependency paths such as `node_modules` are overlaid with task-specific named Docker volumes, so
+installed dependencies do not populate the host worktree. Mounts hide the underlying path; gitstuff
+refuses paths containing tracked or existing host files, overlapping paths and symlinks. Volumes
+survive stops, restarts, container rebuilds and workspace removal. Remove a stopped task container
+to change its configuration and rebuild it. Removing a task preserves its branch and volumes;
+delete retained volumes separately and explicitly when they are no longer needed. Workspace removal
+refuses changed, untracked or ignored files rather than discarding them; empty dependency mount
+directories created by Docker are allowed.
+
+Edits are visible inside the container immediately, but the development server must watch the files
+to reload them and listen on `0.0.0.0` to accept published connections. Docker Desktop watchers may
+need polling. Changes to dependencies or the Dockerfile can require setup or a rebuild. A remote
+Docker daemon must be able to access the same worktree path; published ports bind to localhost on
+the Docker host. The writable bind mount lets container code modify the worktree and its Git
+metadata, and builds and commands may access the network. Only use trusted code and images.
+Settings and notes are stored in the repository's shared Git directory; Dockerfiles, commands,
+notes and logs may contain sensitive data. Do not put secrets in these settings.
 
 ## Run a revision in Docker
 

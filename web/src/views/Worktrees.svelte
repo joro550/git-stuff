@@ -11,6 +11,7 @@
   import Spinner from '../components/Spinner.svelte';
   import Empty from '../components/Empty.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
+  import TaskWorkspaces from '../components/TaskWorkspaces.svelte';
 
   let { params } = $props();
   let list = $state.raw(null);
@@ -116,6 +117,7 @@
     <button class="btn btn-xs btn-primary" onclick={() => addWorktree()}>+ Add worktree</button>
   </div>
   <div class="pane-scroll p-4">
+    <TaskWorkspaces />
     {#if error}
       <ErrorBox message={error} />
     {:else if !list}

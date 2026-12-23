@@ -173,7 +173,7 @@ export function createDockerMethods(run = executeDocker) {
   const jobs = new Map();
   const addOutput = (job, text) => { job.output = tailLog(job.output + text); };
 
-  async function build(job, root, label, imageRepo, revision, template, ports, options) {
+  async function build(job, root, label, imageRepo, revision, template, ports, options, task) {
     let temp;
     const redactor = secretRedactor(options.vars);
     try {
@@ -202,6 +202,12 @@ export function createDockerMethods(run = executeDocker) {
       job.imageTag = imageTag;
       job.phase = 'starting';
       const args = ['run', '--detach', '--label', `${LABEL}=${label}`, '--label', `${MANAGED}=true`, '--label', `com.gitstuff.revision=${revision}`];
+      if (task) {
+        args.push('--label', `com.gitstuff.task=${task.id}`);
+        args.push('--mount', `type=bind,source=${task.path},target=/workspace`);
+        for (const volume of task.volumes) args.push('--mount', `type=volume,source=${volume.name},target=/workspace/${volume.path}`);
+        args.push('--workdir', '/workspace', '--entrypoint', '/bin/sh');
+      }
       for (const port of ports) args.push('--publish', `127.0.0.1:${port.host || ''}:${port.container}/tcp`);
       if (options.cpus !== null) args.push('--cpus', String(options.cpus));
       if (options.memory !== null) args.push('--memory', `${options.memory}m`);
@@ -212,6 +218,7 @@ export function createDockerMethods(run = executeDocker) {
         args.push('--env-file', envFile);
       }
       args.push(image);
+      if (task) args.push('-lc', `${task.setup ? `set -e\n${task.setup}\n` : ''}exec /bin/sh -lc '${task.command.replace(/'/g, "'\\''")}'`);
       const result = await run('docker', args, { cwd: root, timeout: 120000 });
       const container = result.trim();
       if (!/^[a-f0-9]{12,64}$/.test(container)) throw new Error('Docker did not return a valid container ID');
@@ -231,6 +238,28 @@ export function createDockerMethods(run = executeDocker) {
     }
   }
 
+  async function start(cwd, p, task = null) {
+    if (typeof p.template !== 'string' || !p.template.trim() || Buffer.byteLength(p.template, 'utf8') > 128 * 1024 || p.template.includes('\0')) throw new Error('Enter a Dockerfile template of at most 128 KiB');
+    const ports = parsePorts(p.ports);
+    const options = runtimeOptions(p);
+    const { root, label, imageRepo } = await rootAndLabel(cwd);
+    const ref = safeRef(p.rev, 'revision');
+    const revision = await gitOut(root, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]);
+    if ([...jobs.values()].some((job) => job.root === root && !job.finished)) throw new Error('A Docker build is already running for this repository');
+    if ([...jobs.values()].filter((job) => !job.finished).length >= 4) throw new Error('Too many Docker builds are running');
+    const id = task?.jobId || randomUUID();
+    const job = { id, root, revision, started: Date.now(), phase: 'preparing', output: '', error: null, warning: null, container: null, finished: null };
+    for (const [key, value] of jobs) if (value.finished && Date.now() - value.finished > 60 * 60 * 1000) jobs.delete(key);
+    while (jobs.size >= 20) {
+      const oldest = [...jobs.entries()].find(([, value]) => value.finished);
+      if (!oldest) break;
+      jobs.delete(oldest[0]);
+    }
+    jobs.set(id, job);
+    void build(job, root, label, imageRepo, revision, p.template, ports, options, task);
+    return { id, revision };
+  }
+
   return {
     async dockerResolve(cwd, p) {
       const { root } = await rootAndLabel(cwd);
@@ -238,26 +267,9 @@ export function createDockerMethods(run = executeDocker) {
       return { revision: await gitOut(root, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]) };
     },
     async dockerStart(cwd, p) {
-      if (typeof p.template !== 'string' || !p.template.trim() || Buffer.byteLength(p.template, 'utf8') > 128 * 1024 || p.template.includes('\0')) throw new Error('Enter a Dockerfile template of at most 128 KiB');
-      const ports = parsePorts(p.ports);
-      const options = runtimeOptions(p);
-      const { root, label, imageRepo } = await rootAndLabel(cwd);
-      const ref = safeRef(p.rev, 'revision');
-      const revision = await gitOut(root, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]);
-      if ([...jobs.values()].some((job) => job.root === root && !job.finished)) throw new Error('A Docker build is already running for this repository');
-      if ([...jobs.values()].filter((job) => !job.finished).length >= 4) throw new Error('Too many Docker builds are running');
-      const id = randomUUID();
-      const job = { id, root, revision, started: Date.now(), phase: 'preparing', output: '', error: null, warning: null, container: null, finished: null };
-      for (const [key, value] of jobs) if (value.finished && Date.now() - value.finished > 60 * 60 * 1000) jobs.delete(key);
-      while (jobs.size >= 20) {
-        const oldest = [...jobs.entries()].find(([, value]) => value.finished);
-        if (!oldest) break;
-        jobs.delete(oldest[0]);
-      }
-      jobs.set(id, job);
-      void build(job, root, label, imageRepo, revision, p.template, ports, options);
-      return { id, revision };
+      return start(cwd, p);
     },
+    async startTaskInternal(cwd, p, task) { return start(cwd, p, task); },
     async dockerJob(cwd, p) {
       const { root } = await rootAndLabel(cwd);
       const job = jobs.get(p.id);
@@ -292,6 +304,7 @@ export function createDockerMethods(run = executeDocker) {
             item.health = state.Health?.Status || (state.Running ? 'not configured' : 'stopped');
             item.exitCode = state.ExitCode;
             item.revision = labels?.['com.gitstuff.revision'] || null;
+            item.taskId = labels?.['com.gitstuff.task'] || null;
             item.bindings = Object.entries(ports || {}).flatMap(([target, bindings]) =>
               (Array.isArray(bindings) ? bindings : []).map((binding) => ({ target, hostIp: binding.HostIp, hostPort: binding.HostPort })));
           } catch (err) {

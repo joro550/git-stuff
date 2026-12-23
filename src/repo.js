@@ -22,6 +22,7 @@ import { angularRoutes } from './angular-routes.js';
 import { packageVersions } from './package-versions.js';
 import { resolveStackTrace } from './stack-traces.js';
 import { dockerMethods } from './docker-runner.js';
+import { taskWorkspaceMethods } from './task-workspaces.js';
 import { dockerComposeMethods } from './docker-compose.js';
 import {
   FS, LOG_FORMAT, parseLog, parseStatus, parseBranches, BRANCH_FIELDS,
@@ -32,6 +33,7 @@ import {
 const NET_TIMEOUT = 10 * 60 * 1000;
 const MAX_TEXT = 3 * 1024 * 1024;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const { startTaskInternal: _startTaskInternal, ...publicDockerMethods } = dockerMethods;
 
 const bool = (v) => v === true || v === 'true' || v === 1;
 const int = (v, d) => (Number.isFinite(+v) && v !== '' && v != null ? Math.max(0, Math.floor(+v)) : d);
@@ -872,7 +874,8 @@ export const repoMethods = {
   angularRoutes,
   packageVersions,
   resolveStackTrace,
-  ...dockerMethods,
+  ...publicDockerMethods,
+  ...taskWorkspaceMethods,
   ...dockerComposeMethods,
   dependencyGraph,
   codeKnowledge,
