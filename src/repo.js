@@ -12,7 +12,8 @@ import { bisectMethods } from './bisect.js';
 import { undoMethods, undoPeek } from './undo.js';
 import { handoffMethods } from './handoffs.js';
 import { reviewTemplateMethods } from './review-templates.js';
-import { symbolReferences } from './code-intelligence.js';
+import { symbolReferences, applySymbolRename } from './code-intelligence.js';
+import { apiChanges } from './api-changes.js';
 import {
   FS, LOG_FORMAT, parseLog, parseStatus, parseBranches, BRANCH_FIELDS,
   parseWorktrees, parseBlame, parseNameStatusZ, parseNumstatZ, parseLsTree, parseRemotes,
@@ -852,6 +853,8 @@ export const repoMethods = {
   ...handoffMethods,
   ...reviewTemplateMethods,
   symbolReferences,
+  applySymbolRename,
+  apiChanges,
   codeKnowledge,
   codeKnowledgeHistory,
   reviewKnowledge,

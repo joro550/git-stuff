@@ -38,6 +38,11 @@ hooks, credential helpers and SSH keys all apply.
 | **Settings** | Commit identity, recommended config toggles, edit any local/global config |
 | **General** | Fetch / pull (merge/rebase/ff-only) / push (force-with-lease) in the top bar, branch switcher (Ctrl+B), command palette (Ctrl+K), `1`–`9` to switch views, `r` to refresh, 14 daisyUI themes (◐ button or `?theme=nord`), recent repos, folder browser, clone & init |
 
+Code views and diffs highlight supported languages based on the file name. Unknown languages,
+snippets over 256K UTF-16 code units and lines over 10,000 code units are shown as plain text; search snippets
+and individual diff hunks do not have syntax context outside the displayed text. Conflict results
+remain editable as text, with an optional highlighted preview.
+
 ## Pull request reviews
 
 Configure a host and access token under Settings → Code hosting. The Review view shows conversations,
@@ -82,14 +87,30 @@ proxy, and may not see system VPN or proxy settings.
 ## Code knowledge
 
 In Files, switch to `WORKTREE`, select a symbol in a TypeScript, JavaScript, Python or C# file,
-and choose **Find references**. The app starts a language server in the selected repository; only
+choose an analysis and select **Analyze symbol**. The app starts a language server in the selected repository; only
 analyze repositories you trust. TypeScript and Python servers are installed with npm dependencies.
 C# support is experimental and additionally requires `csharp-ls` on PATH and a .NET SDK compatible
 with that server and the project. Results are
 the server's reported references, including imports and other non-call references, not a complete
 call graph. Dynamic calls, files outside the server's project, and other unresolved uses can be
 missed. Locations outside the repository are omitted; large results are capped. This does not
-analyze historical revisions or unsaved editor buffers.
+analyze historical revisions or unsaved editor buffers. Definition, implementation and call hierarchy
+availability depends on the language server. Change impact shows at most two levels of callers; the
+test view uses test-file naming conventions and direct references or callers, not coverage. Results
+and expansion are capped. **Show knowledge** uses committed HEAD blame for the listed files and the
+browser's inactive/alias settings.
+
+Rename preview lists the server's proposed edits before confirmation. It rejects edits outside the
+repository, file operations, symlinks, hard links and stale files. Changes are checked again before
+writing; TypeScript and JavaScript renames require a project configuration and may still miss consumers
+outside that project. The app attempts to restore earlier files if an error occurs. Applying is not atomic
+and is not in the undo journal: avoid concurrent edits and check the reported paths if restoration fails.
+Previews expire after five
+minutes or when the app restarts.
+
+**API changes** compares a TypeScript file's explicitly declared exported function and public method
+signatures with a chosen Git revision (default `HEAD`). This is a syntactic warning, not a compatibility
+check: inferred types, inherited members, re-exports, other files and external consumers are not analyzed.
 
 In Files, use **Knowledge** on a file, folder or the repository. Its interactive treemap sizes areas by
 attributed lines and colors them by the share attributed to inactive contributors. Drill into folders

@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { git } from '../src/git.js';
 import { repoMethods as m } from '../src/repo.js';
+import '../web/src/lib/syntax.js';
 
 // diff.js lives in the browser bundle; stub the few DOM globals touched at import time.
 globalThis.document ??= { addEventListener() {} };
@@ -65,6 +66,31 @@ test('diff tables specify line-number columns before spanning hunk headers', () 
       const { root } = renderDiff(container, diff, opts);
       const table = root.children[0].children[0];
       assert.ok(table.innerHTML.startsWith(`<colgroup>${columns}</colgroup><tr class="hunk-row"`));
+    }
+  } finally {
+    globalThis.document = savedDocument;
+    globalThis.Node = savedNode;
+  }
+});
+
+test('diff highlighting preserves intra-line changes and side-specific syntax', () => {
+  const savedDocument = globalThis.document;
+  const savedNode = globalThis.Node;
+  class Element {
+    constructor() { this.children = []; this.innerHTML = ''; }
+    append(...children) { this.children.push(...children); }
+    addEventListener() {}
+  }
+  globalThis.Node = Element;
+  globalThis.document = { createElement: () => new Element() };
+  try {
+    const diff = 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1,2 @@\n-/* old\n+const old\n context */\n';
+    for (const mode of ['unified', 'split']) {
+      const { root } = renderDiff(new Element(), diff, { mode, path: 'example.js' });
+      const html = root.children[0].children[0].innerHTML;
+      assert.match(html, /syntax-keyword/);
+      assert.match(html, /<mark>/);
+      if (mode === 'split') assert.match(html, /syntax-comment">context \*\/<\/span>.*>context /);
     }
   } finally {
     globalThis.document = savedDocument;

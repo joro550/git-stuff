@@ -173,7 +173,7 @@
     content = { kind: 'diff' };
     await tick();
     if (i !== idx || !diffEl) return;
-    const ctl = renderDiff(diffEl, files, { singleColumn: true, hideHunkHeaders: true, fold: fold ? 4 : null, emptyText: 'No textual changes in this revision' });
+    const ctl = renderDiff(diffEl, files, { path: revs[i].path || filePath, singleColumn: true, hideHunkHeaders: true, fold: fold ? 4 : null, emptyText: 'No textual changes in this revision' });
     if (follow && (stats.add || stats.del) && r.mode === 'diff') ctl.scrollToFirstChange();
     else if (!follow) scrollEl.scrollTop = scroll;
     else scrollEl.scrollTop = 0;

@@ -111,6 +111,12 @@
   .diff-table mark { @apply bg-warning/30 text-inherit; }
   .diff-file-header { @apply px-3 py-1.5 font-semibold bg-base-200 border-b border-base-300; }
 
+  .syntax-comment, .syntax-prolog, .syntax-doctype { color: color-mix(in oklab, var(--color-base-content) 68%, var(--color-base-100)); font-style: italic; }
+  .syntax-keyword, .syntax-atrule, .syntax-selector, .syntax-tag { color: color-mix(in oklab, var(--color-base-content) 45%, var(--color-primary)); }
+  .syntax-string, .syntax-attr-value, .syntax-regex { color: color-mix(in oklab, var(--color-base-content) 45%, var(--color-success)); }
+  .syntax-number, .syntax-boolean, .syntax-constant, .syntax-property { color: color-mix(in oklab, var(--color-base-content) 45%, var(--color-secondary)); }
+  .syntax-function, .syntax-class-name, .syntax-attr-name { color: color-mix(in oklab, var(--color-base-content) 50%, var(--color-info)); }
+
   /* conflicts */
   .conflict-view tr.marker td { @apply font-bold bg-base-300 text-base-content/70; }
   .cf-ours, .conflict-view tr.cf-ours td { @apply bg-info/15; }

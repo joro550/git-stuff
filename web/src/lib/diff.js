@@ -2,6 +2,7 @@
 // Rendering stays imperative on purpose: diffs can be tens of thousands of lines.
 import { esc } from './format.js';
 import { h } from './dom.js';
+import { highlightLines, languageForPath } from './syntax.js';
 
 const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/;
 
@@ -132,24 +133,20 @@ export function buildPatch(file, selections, reverse) {
   return header.join('\n') + '\n' + body;
 }
 
-/** Highlight the differing middle part of two similar lines. */
+/** Compute differing middle spans of two similar lines. */
 function intraline(a, b) {
-  if (a.length > 1000 || b.length > 1000) return [esc(a), esc(b)];
+  if (a.length > 1000 || b.length > 1000) return [[], []];
   let s = 0;
   while (s < a.length && s < b.length && a[s] === b[s]) s++;
   let e = 0;
   while (e < a.length - s && e < b.length - s && a[a.length - 1 - e] === b[b.length - 1 - e]) e++;
-  if (s === 0 && e === 0) return [esc(a), esc(b)];
-  const wrap = (str) => {
-    const mid = str.slice(s, str.length - e);
-    return esc(str.slice(0, s)) + (mid ? `<mark>${esc(mid)}</mark>` : '') + esc(str.slice(str.length - e));
-  };
-  return [wrap(a), wrap(b)];
+  if (s === 0 && e === 0) return [[], []];
+  return [a.length - e > s ? [[s, a.length - e]] : [], b.length - e > s ? [[s, b.length - e]] : []];
 }
 
 /** Compute html for each line, adding intra-line marks for paired -/+ blocks. */
-function lineHtml(lines) {
-  const htmls = lines.map((l) => (l.t === '\\' ? esc(l.text) : esc(l.text)));
+function lineHtml(lines, path) {
+  const marks = lines.map(() => []);
   let i = 0;
   while (i < lines.length) {
     if (lines[i].t !== '-') {
@@ -164,13 +161,23 @@ function lineHtml(lines) {
     const an = i - as;
     if (dn && dn === an && dn <= 50) {
       for (let k = 0; k < dn; k++) {
-        const [x, y] = intraline(lines[ds + k].text, lines[as + k].text);
-        htmls[ds + k] = x;
-        htmls[as + k] = y;
+        [marks[ds + k], marks[as + k]] = intraline(lines[ds + k].text, lines[as + k].text);
       }
     }
   }
-  return htmls;
+  const oldIndexes = [];
+  const newIndexes = [];
+  lines.forEach((line, index) => {
+    if (line.t === ' ' || line.t === '-') oldIndexes.push(index);
+    if (line.t === ' ' || line.t === '+') newIndexes.push(index);
+  });
+  const oldLines = highlightLines(oldIndexes.map((index) => lines[index].text).join('\n'), path, oldIndexes.map((index) => marks[index]));
+  const newLines = highlightLines(newIndexes.map((index) => lines[index].text).join('\n'), path, newIndexes.map((index) => marks[index]));
+  const oldHtml = lines.map((line) => esc(line.text));
+  const newHtml = [...oldHtml];
+  oldIndexes.forEach((index, i) => { oldHtml[index] = oldLines[i]; });
+  newIndexes.forEach((index, i) => { newHtml[index] = newLines[i]; });
+  return { oldHtml, newHtml };
 }
 
 function visibleMask(lines, fold) {
@@ -248,7 +255,8 @@ export function renderDiff(container, text, opts = {}) {
       if (!opts.hideHunkHeaders) {
         html += `<tr class="hunk-row" data-f="${fi}" data-h="${hi}"><td colspan="${span}"><div class="flex items-center gap-2"><span class="flex-1 truncate">${esc(hunk.header)}</span><span class="hunk-actions flex gap-1 font-sans"></span></div></td></tr>`;
       }
-      const htmls = lineHtml(hunk.lines);
+      const filePath = languageForPath(file.newPath) ? file.newPath : languageForPath(file.oldPath) ? file.oldPath : opts.path;
+      const { oldHtml, newHtml } = lineHtml(hunk.lines, filePath);
       const mask = visibleMask(hunk.lines, opts.fold);
       if (mode === 'unified') {
         let hidden = 0;
@@ -262,16 +270,16 @@ export function renderDiff(container, text, opts = {}) {
           if (mask && !mask[li]) {
             if (!hidden) hiddenStart = li;
             hidden++;
-            html += `<tr class="ctx folded" data-f="${fi}" data-h="${hi}" data-l="${li}">${rowCells(l, htmls[li], opts)}</tr>`;
+            html += `<tr class="ctx folded" data-f="${fi}" data-h="${hi}" data-l="${li}">${rowCells(l, l.t === '-' ? oldHtml[li] : newHtml[li], opts)}</tr>`;
             return;
           }
           flushFold(li);
           const cls = l.t === '+' ? 'add' : l.t === '-' ? 'del' : l.t === '\\' ? 'nonl' : 'ctx';
-          html += `<tr class="${cls}" data-f="${fi}" data-h="${hi}" data-l="${li}">${rowCells(l, htmls[li], opts)}</tr>`;
+          html += `<tr class="${cls}" data-f="${fi}" data-h="${hi}" data-l="${li}">${rowCells(l, l.t === '-' ? oldHtml[li] : newHtml[li], opts)}</tr>`;
         });
         flushFold(hunk.lines.length);
       } else {
-        html += splitRows(hunk, htmls, mask);
+        html += splitRows(hunk, oldHtml, newHtml, mask);
       }
     });
     table.innerHTML = html;
@@ -388,7 +396,7 @@ function rowCells(l, html, opts) {
   return `<td class="ln${sel}">${l.o ?? ''}</td><td class="ln${sel}">${l.n ?? ''}</td><td class="code"><span class="sign">${sign}</span>${html || ' '}</td>`;
 }
 
-function splitRows(hunk, htmls, mask) {
+function splitRows(hunk, oldHtml, newHtml, mask) {
   let html = '';
   const L = hunk.lines;
   let i = 0;
@@ -397,7 +405,7 @@ function splitRows(hunk, htmls, mask) {
     const l = L[i];
     if (l.t === ' ') {
       const folded = mask && !mask[i] ? ' folded' : '';
-      html += `<tr class="ctx${folded}"><td class="ln">${l.o}</td><td class="code">${htmls[i] || ' '}</td><td class="ln">${l.n}</td><td class="code">${htmls[i] || ' '}</td></tr>`;
+      html += `<tr class="ctx${folded}"><td class="ln">${l.o}</td><td class="code">${oldHtml[i] || ' '}</td><td class="ln">${l.n}</td><td class="code">${newHtml[i] || ' '}</td></tr>`;
       i++;
       continue;
     }
@@ -419,20 +427,21 @@ function splitRows(hunk, htmls, mask) {
     for (let k = 0; k < n; k++) {
       const d = dels[k];
       const a = adds[k];
-      html += `<tr class="pair">${cell(d != null ? L[d] : null, d != null ? htmls[d] : '', 'del')}${cell(a != null ? L[a] : null, a != null ? htmls[a] : '', 'add')}</tr>`;
+      html += `<tr class="pair">${cell(d != null ? L[d] : null, d != null ? oldHtml[d] : '', 'del')}${cell(a != null ? L[a] : null, a != null ? newHtml[a] : '', 'add')}</tr>`;
     }
   }
   return html;
 }
 
 /** Render plain file content with line numbers. */
-export function renderContent(container, text, { highlight = null } = {}) {
+export function renderContent(container, text, { highlight = null, path = null } = {}) {
   container.innerHTML = '';
   const lines = text.split('\n');
   if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
   const table = document.createElement('table');
   table.className = 'diff-table content-table';
-  table.innerHTML = lines.map((l, i) => `<tr${highlight === i + 1 ? ' class="hl"' : ''}><td class="ln">${i + 1}</td><td class="code">${esc(l) || ' '}</td></tr>`).join('');
+  const html = highlightLines(lines.join('\n'), path);
+  table.innerHTML = lines.map((l, i) => `<tr${highlight === i + 1 ? ' class="hl"' : ''}><td class="ln">${i + 1}</td><td class="code">${html[i] || ' '}</td></tr>`).join('');
   container.append(h('div', { class: 'diffview diff-single' }, table));
   if (highlight) table.querySelector('tr.hl')?.scrollIntoView({ block: 'center' });
 }

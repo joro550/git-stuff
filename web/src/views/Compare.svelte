@@ -140,7 +140,7 @@
           {:else if fileDiff.error}
             <ErrorBox message={fileDiff.error} />
           {:else}
-            <DiffView diff={fileDiff.diff} />
+            <DiffView diff={fileDiff.diff} opts={{ path: active.f.path }} />
           {/if}
         {:else}
           <Empty text={result ? 'Select a commit or file' : 'Pick two refs and press Compare'} />

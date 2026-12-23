@@ -5,6 +5,7 @@
   import { api, act } from '../lib/api.js';
   import Spinner from './Spinner.svelte';
   import ErrorBox from './ErrorBox.svelte';
+  import { highlightLines } from '../lib/syntax.js';
 
   let { paths = null, close } = $props();
   let plan = $state.raw(null);
@@ -95,7 +96,7 @@
               </div>
               {#if !h.target && h.reason}<div class="text-xs text-warning">Not matched automatically: {h.reason}</div>{/if}
               {#if h.target && choice[h.id] === h.target}<div class="text-xs text-success">✓ Matched: {commitLabel(h.target)}</div>{/if}
-              <pre class="text-xs bg-base-200 rounded p-1.5 overflow-auto max-h-40 leading-snug">{#each h.old as l, i (i)}<span class="text-error block">-{l}</span>{/each}{#each h.new as l, i (i)}<span class="text-success block">+{l}</span>{/each}{#if h.more}<span class="opacity-60 block">… {h.more} more line(s)</span>{/if}</pre>
+              <pre class="text-xs bg-base-200 rounded p-1.5 overflow-auto max-h-40 leading-snug">{#each highlightLines(h.old.join('\n'), f.path) as l, i (i)}{#if h.old.length}<span class="text-error block">-{@html l}</span>{/if}{/each}{#each highlightLines(h.new.join('\n'), f.path) as l, i (i)}{#if h.new.length}<span class="text-success block">+{@html l}</span>{/if}{/each}{#if h.more}<span class="opacity-60 block">… {h.more} more line(s)</span>{/if}</pre>
             </div>
           {/each}
         </div>

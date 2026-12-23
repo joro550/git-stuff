@@ -4,7 +4,8 @@
   import { app, prefs, setPref, useRefresh } from '../lib/state.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
   import { contextMenu, confirmDialog, toast, formDialog, copyText, modal } from '../lib/ui.svelte.js';
-  import { splitPath, esc, lfsDiffInfo, fmtBytes } from '../lib/format.js';
+  import { splitPath, lfsDiffInfo, fmtBytes } from '../lib/format.js';
+  import { highlightLines } from '../lib/syntax.js';
   import { openRepo } from '../lib/session.js';
   import AbsorbDialog from '../components/AbsorbDialog.svelte';
   import { undoLastCommit } from '../lib/actions.js';
@@ -126,7 +127,7 @@
           ]
         : [],
   );
-  const diffOpts = $derived({ mode: diffMode, hunkActions, selectable: hunkActions.length > 0, onSelectionChange: (n) => (selCount = n) });
+  const diffOpts = $derived({ path: selected?.path, mode: diffMode, hunkActions, selectable: hunkActions.length > 0, onSelectionChange: (n) => (selCount = n) });
 
   // ----- selection & file actions ---------------------------------------------
 
@@ -256,6 +257,7 @@
   const conflictHtml = $derived.by(() => {
     if (!result.conflicted || result.content == null) return '';
     let zone = null;
+    const code = highlightLines(result.content, result.f.path);
     return result.content.split('\n').map((line, i) => {
       let cls = '';
       if (line.startsWith('<<<<<<<')) { zone = 'ours'; cls = 'marker'; }
@@ -263,7 +265,7 @@
       else if (line.startsWith('=======') && zone) { zone = 'theirs'; cls = 'marker'; }
       else if (line.startsWith('>>>>>>>') && zone) { zone = null; cls = 'marker'; }
       else if (zone) cls = `cf-${zone}`;
-      return `<tr class="${cls}"><td class="ln">${i + 1}</td><td class="code">${esc(line) || ' '}</td></tr>`;
+      return `<tr class="${cls}"><td class="ln">${i + 1}</td><td class="code">${code[i] || ' '}</td></tr>`;
     }).join('');
   });
 
@@ -444,7 +446,7 @@
               Git keeps only a small pointer to it.
               {#if li.oldSize && li.newSize}Size {fmtBytes(li.oldSize)} → {fmtBytes(li.newSize)}.{:else if li.newSize}Size {fmtBytes(li.newSize)}.{/if}
             </div>
-            <details class="text-xs"><summary class="cursor-pointer opacity-60">Pointer change</summary><DiffView diff={result.diff || ''} /></details>
+            <details class="text-xs"><summary class="cursor-pointer opacity-60">Pointer change</summary><DiffView diff={result.diff || ''} opts={{ path: result.f.path }} /></details>
           </div>
         {:else}
           <DiffView diff={result.diff} opts={diffOpts} bind:ctl />

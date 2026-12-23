@@ -3,7 +3,7 @@
   import { api } from '../lib/api.js';
   import { navigate } from '../lib/router.svelte.js';
   import { contextMenu, copyText } from '../lib/ui.svelte.js';
-  import { esc } from '../lib/format.js';
+  import { highlightLines, matchRanges } from '../lib/syntax.js';
   import { refNames } from '../lib/actions.js';
   import { app } from '../lib/state.svelte.js';
   import { openRepo } from '../lib/session.js';
@@ -23,23 +23,6 @@
   let allRepos = $state(false);
   let res = $state({ kind: 'idle' }); // idle | loading | error | done
   let searchId = 0;
-
-  function highlight(text, re) {
-    if (!re) return esc(text);
-    let out = '';
-    let last = 0;
-    re.lastIndex = 0;
-    let m;
-    while ((m = re.exec(text))) {
-      if (!m[0]) {
-        re.lastIndex++;
-        continue;
-      }
-      out += esc(text.slice(last, m.index)) + `<mark>${esc(m[0])}</mark>`;
-      last = m.index + m[0].length;
-    }
-    return out + esc(text.slice(last));
-  }
 
   async function run() {
     const pattern = q;
@@ -69,7 +52,7 @@
             }
             const groups = [...byFile].map(([file, matches]) => ({
               file, count: matches.length,
-              html: matches.map((m) => `<tr class="cursor-pointer hover:bg-base-content/5" data-line="${m.line}"><td class="ln">${m.line}</td><td class="code">${highlight(m.text, re)}</td></tr>`).join(''),
+              html: matches.map((m) => `<tr class="cursor-pointer hover:bg-base-content/5" data-line="${m.line}"><td class="ln">${m.line}</td><td class="code">${highlightLines(m.text, file, [matchRanges(m.text, re)])[0]}</td></tr>`).join(''),
             }));
             return { repo, groups, total: r.results.length, truncated: r.truncated };
           } catch (err) {

@@ -50,7 +50,7 @@
     {:else if diff == null}
       <Spinner />
     {:else}
-      <DiffView {diff} opts={{ mode }} />
+      <DiffView {diff} opts={{ mode, path: f.path }} />
     {/if}
   {/if}
 </div>

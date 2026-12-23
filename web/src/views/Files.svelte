@@ -1,11 +1,13 @@
 <script>
   import { onMount } from 'svelte';
   import { api, act, blobUrl } from '../lib/api.js';
-  import { useRefresh } from '../lib/state.svelte.js';
+  import { app, useRefresh } from '../lib/state.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
-  import { contextMenu, copyText, confirmDialog } from '../lib/ui.svelte.js';
+  import { contextMenu, copyText, confirmDialog, formDialog, toast } from '../lib/ui.svelte.js';
   import { esc, relTime, fmtDate, fmtBytes } from '../lib/format.js';
   import { refNames } from '../lib/actions.js';
+  import { highlightCode, highlightLines } from '../lib/syntax.js';
+  import { loadKnowledgePreferences, groupContributors } from '../lib/knowledge.js';
   import SplitPane from '../components/SplitPane.svelte';
   import Toggle from '../components/Toggle.svelte';
   import Badge from '../components/Badge.svelte';
@@ -35,6 +37,12 @@
   let referencesLoading = $state(false);
   let trustedForReferences = false;
   let referencesRequest = 0;
+  let operation = $state('references');
+  let owners = $state.raw(null);
+  let ownersError = $state(null);
+  let ownersLoading = $state(false);
+  let renameApplying = $state(false);
+  const operationLabels = { references: 'references', definition: 'definitions', implementation: 'implementations', callers: 'callers', callees: 'callees', impact: 'affected callers', tests: 'potential test references' };
 
   function initialExpanded(p) {
     if (!p) return [];
@@ -60,11 +68,11 @@
   const matches = $derived(files && query.trim() ? files.filter((f) => f.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 500) : null);
   const sortedDirs = (n) => [...n.dirs.values()].sort((a, b) => a.name.localeCompare(b.name));
 
-  async function loadFiles() {
+  async function loadFiles(preserveAnalysis = false) {
     treeError = null;
     try {
       files = (await api('listFiles', { rev })).files;
-      if (selected) openFile(selected);
+      if (selected) openFile(selected, preserveAnalysis);
     } catch (err) {
       treeError = err.message;
       files = [];
@@ -84,17 +92,26 @@
   }
 
   let req = 0;
-  async function openFile(f) {
-    knowledgePath = null;
+  function clearAnalysis() {
     symbol = null;
     references = null;
     referencesError = null;
+    owners = null;
+    ownersError = null;
+    ownersLoading = false;
     referencesRequest++;
     referencesLoading = false;
+  }
+
+  async function openFile(f, preserveAnalysis = false) {
+    const preserve = preserveAnalysis && f === selected && !blame && knowledgePath === null && view?.content != null;
+    const previous = preserve ? view.content : null;
+    knowledgePath = null;
+    if (!preserve) clearAnalysis();
     selected = f;
     const my = ++req;
     if (IMAGE_RE.test(f)) return (view = { image: blobUrl(rev, f) });
-    view = { loading: true };
+    if (!preserve) view = { loading: true };
     try {
       if (blame) {
         const r = await api('blame', { rev, path: f });
@@ -102,6 +119,8 @@
       } else {
         const r = await api('fileAt', { rev, path: f });
         if (my !== req) return;
+        if (preserve && r.content === previous && !r.binary && !r.lfs && !r.tooLarge && !r.missing) return;
+        if (preserve) clearAnalysis();
         if (r.lfs) view = { message: `Large file stored in Git LFS (${fmtBytes(r.lfs.size)})`, sub: r.lfs.oid ? `Only a pointer is kept in git (oid ${r.lfs.oid.slice(0, 12)}…). Open Submodules & LFS to download large files.` : '' };
         else if (r.binary) view = { message: `Binary file (${r.size} bytes)` };
         else if (r.tooLarge) view = { message: `File too large to display (${r.size} bytes)` };
@@ -109,7 +128,10 @@
         else view = { content: r.content };
       }
     } catch (err) {
-      if (my === req) view = { error: err.message };
+      if (my === req) {
+        if (preserve) clearAnalysis();
+        view = { error: err.message };
+      }
     }
   }
 
@@ -118,9 +140,19 @@
     const current = symbol;
     const file = selected;
     const content = view.content;
+    const action = operation;
     if (!trustedForReferences) {
       trustedForReferences = await confirmDialog('Analyze this repository?', 'Language servers read project files and may run project tooling or load project configuration. Only continue if you trust this repository.', { confirmLabel: 'Analyze' });
       if (!trustedForReferences) return;
+    }
+    let newName;
+    if (action === 'rename') {
+      const values = await formDialog('Preview symbol rename', [{ name: 'newName', label: 'New name', value: current.value }], {
+        confirmLabel: 'Preview',
+        validate: (v) => v.newName && !/\s/.test(v.newName) ? null : 'Enter a name without whitespace',
+      });
+      if (!values) return;
+      newName = values.newName;
     }
     if (selected !== file || rev !== 'WORKTREE' || view?.content !== content) {
       referencesError = 'The file changed; select the symbol again.';
@@ -130,8 +162,10 @@
     referencesLoading = true;
     referencesError = null;
     references = null;
+    owners = null;
+    ownersError = null;
     try {
-      const result = await api('symbolReferences', { path: file, line: current.line, column: current.column, content });
+      const result = await api('symbolReferences', { path: file, line: current.line, column: current.column, content, operation: action, newName });
       if (my === referencesRequest) references = { ...result, symbol: current.value };
     } catch (err) {
       if (my === referencesRequest) referencesError = err.message;
@@ -140,12 +174,75 @@
     }
   }
 
+  async function applyRename() {
+    if (!references?.previewId || renameApplying) return;
+    const preview = references;
+    if (!(await confirmDialog('Apply rename?', `Apply the displayed changes to ${preview.files.length} file(s)? Files are checked for changes before writing.`, { confirmLabel: 'Apply rename', danger: true }))) return;
+    renameApplying = true;
+    try {
+      const result = await api('applySymbolRename', { previewId: preview.previewId });
+      toast(`Renamed in ${result.files.length} file(s)`, 'success');
+      await openFile(selected);
+    } catch (err) {
+      referencesError = `${err.message}. Create a new preview before retrying.`;
+      references = null;
+    } finally {
+      renameApplying = false;
+    }
+  }
+
+  async function loadOwners() {
+    if (!references || ownersLoading) return;
+    const my = referencesRequest;
+    const paths = [...new Set([selected, ...references.references.map((item) => item.path)])];
+    ownersLoading = true;
+    ownersError = null;
+    try {
+      const prefs = loadKnowledgePreferences(localStorage, app.repo);
+      const result = await api('reviewKnowledge', { rev: 'HEAD', paths });
+      if (my === referencesRequest) owners = { ...result, people: groupContributors(result.contributors, prefs.aliases, prefs.inactive) };
+    } catch (err) {
+      if (my === referencesRequest) ownersError = err.message;
+    } finally {
+      if (my === referencesRequest) ownersLoading = false;
+    }
+  }
+
+  async function compareApi() {
+    if (!selected || !view?.content || rev !== 'WORKTREE' || referencesLoading) return;
+    const file = selected;
+    const content = view.content;
+    const values = await formDialog('Compare public API', [{ name: 'base', label: 'Baseline revision', value: 'HEAD' }], {
+      confirmLabel: 'Compare',
+      intro: 'Compare explicit TypeScript function and public method signatures in this file.',
+      validate: (v) => v.base.trim() ? null : 'Enter a baseline revision',
+    });
+    if (!values) return;
+    if (selected !== file || rev !== 'WORKTREE' || view?.content !== content) {
+      referencesError = 'The file changed; reopen it and compare again.';
+      return;
+    }
+    const my = ++referencesRequest;
+    referencesLoading = true;
+    referencesError = null;
+    references = null;
+    try {
+      const result = await api('apiChanges', { path: file, content, base: values.base.trim() });
+      if (my === referencesRequest) references = { ...result, operation: 'api' };
+    } catch (err) {
+      if (my === referencesRequest) referencesError = err.message;
+    } finally {
+      if (my === referencesRequest) referencesLoading = false;
+    }
+  }
+
   function blameHtml(r) {
+    const code = highlightLines(r.lines.map((line) => line.text).join('\n'), selected);
     const times = Object.values(r.commits).map((c) => c.time || 0);
     const min = Math.min(...times);
     const max = Math.max(...times);
     let prev = null;
-    return r.lines.map((l) => {
+    return r.lines.map((l, index) => {
       const c = r.commits[l.sha];
       const first = l.sha !== prev;
       prev = l.sha;
@@ -156,7 +253,7 @@
         ? `<span class="b-sha" data-sha="${l.sha}">${uncommitted ? 'uncommitted' : l.sha.slice(0, 7)}</span> <span>${esc(c.author || '')}</span> <span class="opacity-50">${when ? esc(relTime(when)) : ''}</span>`
         : '';
       const title = uncommitted ? 'Not committed yet' : `${c.summary || ''}\n${c.author} — ${when ? fmtDate(when) : ''}`;
-      return `<tr class="${first ? 'b-first' : ''}"><td class="blame-info" title="${esc(title)}" style="--age:${age.toFixed(2)}">${info}</td><td class="ln">${l.line}</td><td class="code">${esc(l.text) || ' '}</td></tr>`;
+      return `<tr class="${first ? 'b-first' : ''}"><td class="blame-info" title="${esc(title)}" style="--age:${age.toFixed(2)}">${info}</td><td class="ln">${l.line}</td><td class="code">${code[index] || ' '}</td></tr>`;
     }).join('');
   }
 
@@ -185,7 +282,7 @@
   }
 
   onMount(loadFiles);
-  useRefresh(() => { if (rev === 'WORKTREE') loadFiles(); });
+  useRefresh(() => { if (rev === 'WORKTREE') loadFiles(true); });
 </script>
 
 {#snippet fileItem(f, depth, full)}
@@ -242,7 +339,18 @@
           <div class="flex-1"></div>
           <Toggle label="Blame" bind:checked={blame} onchange={() => openFile(selected)} />
           {#if rev === 'WORKTREE' && view?.content != null && !blame}
-            <button class="btn btn-xs" disabled={!symbol || referencesLoading} title="Select a symbol in the file first" onclick={findReferences}>{referencesLoading ? 'Finding references…' : 'Find references'}</button>
+            <select class="select select-xs" aria-label="Code intelligence action" bind:value={operation} disabled={referencesLoading}>
+              <option value="references">References</option>
+              <option value="definition">Go to definition</option>
+              <option value="implementation">Find implementations</option>
+              <option value="callers">Callers</option>
+              <option value="callees">Callees</option>
+              <option value="impact">Change impact</option>
+              <option value="tests">Relevant tests</option>
+              <option value="rename">Rename preview</option>
+            </select>
+            <button class="btn btn-xs" disabled={!symbol || referencesLoading} title="Select a symbol in the file first" onclick={findReferences}>{referencesLoading ? 'Analyzing…' : 'Analyze symbol'}</button>
+            <button class="btn btn-xs" disabled={referencesLoading || !/\.(ts|tsx)$/i.test(selected)} title="Compare explicit public TypeScript signatures against a revision" onclick={compareApi}>API changes</button>
           {/if}
           <button class="btn btn-xs" onclick={() => knowledgePath = selected}>Knowledge</button>
           <button class="btn btn-xs btn-soft btn-primary" onclick={() => navigate('filehistory', { path: selected, ref: rev === 'WORKTREE' ? undefined : rev })}>▶ Play history</button>
@@ -269,21 +377,47 @@
           </div>
         {:else}
           {#if rev === 'WORKTREE'}
-            <div class="p-2 text-xs opacity-70">Select a symbol and choose Find references. Results use the working tree and depend on the language server's project analysis.</div>
+            <div class="p-2 text-xs opacity-70">Select a symbol and choose an analysis. Results use the working tree and depend on the language server's project analysis.</div>
             {#if referencesError}<div class="p-2"><ErrorBox message={referencesError} /></div>{/if}
             {#if references}
               <div class="p-2 border-b border-base-300">
-                <b>{references.truncated ? 'At least ' : ''}{references.references.length} reported reference{references.references.length === 1 ? '' : 's'} to {references.symbol}</b>
+                {#if references.operation === 'api'}
+                  <b>Potential API changes since {references.base.slice(0, 7)}</b>
+                  <p class="text-xs opacity-70">TypeScript syntax comparison for this file only. Inferred types, inherited members, re-exports and external consumers are not analyzed.</p>
+                  {#if references.reexports}<p>Re-exports were detected and are not compared.</p>{/if}
+                  <ul>{#each references.changes as change (`${change.kind}:${change.name}`)}<li>{change.kind}: {change.name}</li>{:else}<li>No explicit signature changes found.</li>{/each}</ul>
+                {:else if references.operation === 'rename'}
+                  <b>Rename preview: {references.symbol}</b>
+                  {#if references.scope}<p>{references.scope}</p>{/if}
+                  <p class="text-xs opacity-70">Review every edit. Preview expires after five minutes. File changes are checked before applying; concurrent changes can still cause a partial failure.</p>
+                  {#each references.files as file (file.path)}
+                    <div class="mt-2"><b>{file.path}</b>
+                      <ul>{#each file.edits as edit, i (`${edit.line}:${edit.column}:${i}`)}
+                        <li class="mb-1"><span>{edit.line}:{edit.column}</span><pre class="whitespace-pre-wrap break-all">- {@html highlightCode(edit.before, file.path)}
++ {@html highlightCode(edit.after, file.path)}</pre></li>
+                      {/each}</ul>
+                    </div>
+                  {/each}
+                  <button class="btn btn-sm btn-warning mt-2" disabled={renameApplying} onclick={applyRename}>{renameApplying ? 'Applying…' : 'Apply rename'}</button>
+                {:else}
+                <b>{references.truncated ? 'At least ' : ''}{references.references.length} {operationLabels[references.operation]} for {references.symbol}</b>
                 {#if references.outside}<p>{references.outside} location(s) outside the repository or no longer available omitted.</p>{/if}
                 {#if references.scope}<p>{references.scope}</p>{/if}
-                <p class="text-xs opacity-70">References can include imports as well as calls. Declarations are excluded when supported; dynamic or unresolved uses may be missing.</p>
-                <ul>{#each references.references as ref (`${ref.path}:${ref.line}:${ref.column}`)}
-                  <li><button class="link text-left" onclick={() => navigate('files', { rev: 'WORKTREE', path: ref.path, line: ref.line })}>{ref.path}:{ref.line}:{ref.column}</button></li>
+                <p class="text-xs opacity-70">{references.operation === 'tests' ? 'Tests are identified by file names and paths, not coverage. Direct references and up to two caller levels are considered.' : references.operation === 'impact' ? 'Up to two caller levels are shown; this is not an exhaustive dependency graph.' : 'References can include imports as well as calls. Dynamic or unresolved uses may be missing.'}</p>
+                <ul>{#each references.references as ref, index (`${ref.path}:${ref.line}:${ref.column}:${index}`)}
+                  <li style:padding-left="{Math.max(0, (ref.depth || 1) - 1) * 16}px"><button class="link text-left" onclick={() => navigate('files', { rev: 'WORKTREE', path: ref.path, line: ref.line })}>{ref.name ? (references.operation === 'callees' ? `${ref.via} → ${ref.name} — ` : `${ref.name} → ${ref.via} — `) : ''}{ref.path}:{ref.line}:{ref.column}{ref.calls != null ? ` (${ref.calls} call sites)` : ''}</button></li>
                 {/each}</ul>
+                <button class="btn btn-xs mt-2" disabled={ownersLoading} onclick={loadOwners}>{ownersLoading ? 'Loading knowledge…' : 'Show knowledge for these files'}</button>
+                {#if ownersError}<ErrorBox message={ownersError} />{/if}
+                {#if owners}
+                  <p class="text-xs opacity-70">Based on Git blame at HEAD, not current uncommitted changes. {owners.omitted} file(s) omitted; {owners.skipped.length} unavailable.</p>
+                  <ul>{#each owners.people as person (person.id)}<li>{person.names[0]?.name || person.id}: {person.lines} attributed lines{person.inactive ? ' (inactive)' : ''}</li>{/each}</ul>
+                {/if}
+                {/if}
               </div>
             {/if}
           {/if}
-          <ContentView text={view.content} {highlight} onSelect={rev === 'WORKTREE' ? (value) => symbol = value : null} />
+          <ContentView text={view.content} path={selected} {highlight} onSelect={rev === 'WORKTREE' ? (value) => symbol = value : null} />
         {/if}
       </div>
     </div>

@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import rpc from 'vscode-jsonrpc/node.js';
@@ -8,7 +9,11 @@ import rpc from 'vscode-jsonrpc/node.js';
 const require = createRequire(import.meta.url);
 const MAX_FILE = 2 * 1024 * 1024;
 const MAX_REFERENCES = 3000;
+const MAX_HIERARCHY = 100;
+const MAX_EXPANSIONS = 20;
 const TIMEOUT = 60000;
+const OPERATIONS = new Set(['references', 'definition', 'implementation', 'callers', 'callees', 'impact', 'tests', 'rename']);
+const renamePreviews = new Map();
 const LANGUAGES = {
   '.ts': 'typescript', '.tsx': 'typescriptreact', '.js': 'javascript', '.jsx': 'javascriptreact',
   '.py': 'python', '.cs': 'csharp',
@@ -76,6 +81,49 @@ async function locations(result, root) {
   return { references, outside, truncated };
 }
 
+function likelyTest(file) {
+  return /(^|\/)(__tests__|tests?|specs?)(\/|$)/i.test(file)
+    || /(?:^|\/)test_[^/]+\.py$/i.test(file)
+    || /(?:^|\/)[^/]+(?:[._-](?:test|tests|spec)|Tests?)\.(?:[cm]?[jt]sx?|py|cs)$/i.test(file);
+}
+
+async function hierarchy(connection, uri, position, root, operation) {
+  const starts = await connection.sendRequest('textDocument/prepareCallHierarchy', { textDocument: { uri }, position });
+  if (starts == null || (Array.isArray(starts) && starts.length === 0)) return { references: [], outside: 0, truncated: false };
+  if (!Array.isArray(starts)) throw new Error('Language server returned an invalid call hierarchy');
+  const outgoing = operation === 'callees';
+  const method = outgoing ? 'callHierarchy/outgoingCalls' : 'callHierarchy/incomingCalls';
+  const queue = starts.map((item) => ({ item, depth: 1 }));
+  const expanded = new Set();
+  const found = new Map();
+  let outside = 0;
+  let truncated = false;
+  while (queue.length) {
+    const { item, depth } = queue.shift();
+    const key = JSON.stringify([item.uri, item.selectionRange]);
+    if (expanded.has(key)) continue;
+    if (expanded.size >= MAX_EXPANSIONS) { truncated = true; break; }
+    expanded.add(key);
+    const edges = await connection.sendRequest(method, { item });
+    if (edges == null) continue;
+    if (!Array.isArray(edges)) throw new Error('Language server returned invalid calls');
+    for (const edge of edges) {
+      const target = outgoing ? edge.to : edge.from;
+      if (!target || typeof target.name !== 'string') throw new Error('Language server returned an invalid call target');
+      const loc = await locations([{ uri: target.uri, range: target.selectionRange }], root);
+      outside += loc.outside;
+      if (!loc.references.length) continue;
+      const place = loc.references[0];
+      const id = JSON.stringify([place.path, place.line, place.column, item.uri, item.selectionRange]);
+      if (!found.has(id)) found.set(id, { ...place, name: target.name, via: item.name, depth, calls: Array.isArray(edge.fromRanges) ? edge.fromRanges.length : null });
+      if (found.size >= MAX_HIERARCHY) { truncated = true; break; }
+      if ((operation === 'impact' || operation === 'tests') && depth < 2) queue.push({ item: target, depth: depth + 1 });
+    }
+    if (found.size >= MAX_HIERARCHY) break;
+  }
+  return { references: [...found.values()], outside, truncated };
+}
+
 async function waitFor(promise, ms) {
   let timer;
   try {
@@ -85,7 +133,148 @@ async function waitFor(promise, ms) {
   }
 }
 
+function offsetAt(text, position) {
+  if (!Number.isInteger(position?.line) || !Number.isInteger(position?.character) || position.line < 0 || position.character < 0) throw new Error('Invalid rename edit position');
+  const lines = text.split('\n');
+  if (position.line >= lines.length || position.character > lines[position.line].replace(/\r$/, '').length) throw new Error('Rename edit position is outside the file');
+  let offset = 0;
+  for (let i = 0; i < position.line; i++) offset += lines[i].length + 1;
+  return offset + position.character;
+}
+
+async function renamePreview(root, edit, openUri) {
+  if (!edit || typeof edit !== 'object') throw new Error('Language server could not rename this symbol');
+  if (edit.changeAnnotations && Object.keys(edit.changeAnnotations).length) throw new Error('Rename contains annotations that cannot be reviewed safely');
+  const documents = [];
+  if (edit.changes && typeof edit.changes === 'object') {
+    for (const [uri, edits] of Object.entries(edit.changes)) documents.push({ uri, edits });
+  }
+  if (edit.documentChanges != null) {
+    if (!Array.isArray(edit.documentChanges)) throw new Error('Invalid rename edits');
+    for (const doc of edit.documentChanges) {
+      if (!doc?.textDocument?.uri || !Array.isArray(doc.edits)) throw new Error('Rename requires unsupported file operations');
+      if (doc.textDocument.version != null && (doc.textDocument.uri !== openUri || doc.textDocument.version !== 1)) throw new Error('Rename includes an unexpected document version');
+      documents.push({ uri: doc.textDocument.uri, edits: doc.edits });
+    }
+  }
+  if (!documents.length || documents.length > 100) throw new Error('Rename contains no edits or exceeds 100 files');
+  const files = [];
+  const seen = new Set();
+  let totalBytes = 0;
+  let totalEdits = 0;
+  let totalReplacementBytes = 0;
+  for (const doc of documents) {
+    let input;
+    try { input = fileURLToPath(doc.uri); } catch { throw new Error('Rename includes a non-file location'); }
+    if (!isWithin(root, input)) throw new Error('Rename includes a file outside the repository');
+    const file = await fs.realpath(input);
+    if (!isWithin(root, file) || path.relative(input, file) !== '') throw new Error('Rename cannot edit symlinked files or files outside the repository');
+    if (seen.has(file)) throw new Error('Rename contains duplicate file edits');
+    seen.add(file);
+    const stat = await fs.stat(file);
+    if (!stat.isFile() || stat.size > MAX_FILE || stat.nlink > 1) throw new Error('Rename contains a file that is not regular, is hard-linked, or is too large');
+    totalBytes += stat.size;
+    if (totalBytes > 10 * 1024 * 1024) throw new Error('Rename preview exceeds 10 MiB');
+    const bytes = await fs.readFile(file);
+    const before = bytes.toString('utf8');
+    if (bytes.includes(0) || !Buffer.from(before, 'utf8').equals(bytes)) throw new Error('Rename cannot edit binary files or files that are not UTF-8');
+    if (!Array.isArray(doc.edits) || !doc.edits.length || doc.edits.length > MAX_REFERENCES) throw new Error('Invalid or too many rename edits');
+    totalEdits += doc.edits.length;
+    if (totalEdits > MAX_REFERENCES) throw new Error('Rename contains too many edits');
+    const edits = doc.edits.map((e) => {
+      if (e.annotationId) throw new Error('Rename contains annotations that cannot be reviewed safely');
+      if (typeof e.newText !== 'string' || e.newText.includes('\0')) throw new Error('Invalid replacement text');
+      totalReplacementBytes += Buffer.byteLength(e.newText);
+      if (totalReplacementBytes > 5 * 1024 * 1024) throw new Error('Rename replacement text exceeds 5 MiB');
+      const start = offsetAt(before, e.range?.start);
+      const end = offsetAt(before, e.range?.end);
+      if (end < start) throw new Error('Invalid rename edit range');
+      return { start, end, text: e.newText, line: e.range.start.line + 1, column: e.range.start.character + 1 };
+    }).sort((a, b) => b.start - a.start || b.end - a.end);
+    let after = before;
+    let previous = before.length + 1;
+    for (const e of edits) {
+      if (e.end > previous || (e.start === previous && e.start === e.end)) throw new Error('Overlapping rename edits');
+      after = after.slice(0, e.start) + e.text + after.slice(e.end);
+      previous = e.start;
+    }
+    files.push({ file, path: path.relative(root, file).split(path.sep).join('/'), before, after, edits });
+  }
+  for (const [id, entry] of renamePreviews) if (entry.expires <= Date.now()) renamePreviews.delete(id);
+  if (renamePreviews.size >= 20) throw new Error('Too many pending rename previews; wait for them to expire');
+  const id = crypto.randomUUID();
+  renamePreviews.set(id, { root, files, expires: Date.now() + 5 * 60000 });
+  return { previewId: id, files: files.map((f) => ({ path: f.path, edits: f.edits.map((e) => ({ line: e.line, column: e.column, before: f.before.slice(e.start, e.end), after: e.text })) })) };
+}
+
+async function replaceFile(file, expected, replacement) {
+  const handle = await fs.open(file, 'r+');
+  try {
+    const stat = await handle.stat();
+    const original = await handle.readFile();
+    if (!stat.isFile() || stat.nlink > 1 || await fs.realpath(file) !== file || !original.equals(Buffer.from(expected, 'utf8'))) throw new Error('File changed during rename');
+    async function write(text) {
+      const buffer = Buffer.from(text, 'utf8');
+      let position = 0;
+      while (position < buffer.length) {
+        const { bytesWritten } = await handle.write(buffer, position, buffer.length - position, position);
+        if (!bytesWritten) throw new Error('Could not write rename');
+        position += bytesWritten;
+      }
+      await handle.truncate(buffer.length);
+      await handle.sync();
+    }
+    try {
+      await write(replacement);
+    } catch (err) {
+      try {
+        await write(expected);
+      } catch (rollback) {
+        throw new Error(`${err.message}; could not restore file: ${rollback.message}`);
+      }
+      throw err;
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function applySymbolRename(cwd, p) {
+  const entry = renamePreviews.get(p.previewId);
+  if (!entry || entry.expires <= Date.now() || entry.root !== await fs.realpath(cwd)) throw new Error('Rename preview expired or is for a different repository; preview again');
+  renamePreviews.delete(p.previewId);
+  for (const f of entry.files) {
+    if (await fs.realpath(f.file) !== f.file || !(await fs.readFile(f.file)).equals(Buffer.from(f.before, 'utf8'))) throw new Error(`File changed since preview: ${f.path}`);
+  }
+  const written = [];
+  try {
+    for (const f of entry.files) {
+      if (await fs.realpath(f.file) !== f.file || !(await fs.readFile(f.file)).equals(Buffer.from(f.before, 'utf8'))) throw new Error(`File changed since preview: ${f.path}`);
+      written.push(f);
+      await replaceFile(f.file, f.before, f.after);
+    }
+  } catch (err) {
+    const failures = [];
+    for (const f of written.reverse()) {
+      try {
+        if (await fs.realpath(f.file) !== f.file) throw new Error('file path changed after rename');
+        const current = await fs.readFile(f.file);
+        if (current.equals(Buffer.from(f.before, 'utf8'))) continue;
+        if (!current.equals(Buffer.from(f.after, 'utf8'))) throw new Error('file changed after rename');
+        await replaceFile(f.file, f.after, f.before);
+      } catch (rollback) {
+        failures.push(`${f.path}: ${rollback.message}`);
+      }
+    }
+    throw new Error(`Rename failed: ${err.message}${failures.length ? `; could not restore ${failures.join(', ')}` : '; prior edits restored'}`);
+  }
+  return { files: entry.files.map((f) => f.path) };
+}
+
 export async function symbolReferences(cwd, p) {
+  const operation = p.operation || 'references';
+  if (!OPERATIONS.has(operation)) throw new Error('Unsupported symbol operation');
+  if (operation === 'rename' && (typeof p.newName !== 'string' || !p.newName || p.newName.length > 200 || /\s|\0/.test(p.newName))) throw new Error('Enter a valid new symbol name');
   if (typeof p.path !== 'string' || !p.path || path.isAbsolute(p.path) || p.path.includes('\0')) throw new Error('Invalid file path');
   const root = await fs.realpath(cwd);
   const input = path.resolve(root, p.path);
@@ -140,11 +329,13 @@ export async function symbolReferences(cwd, p) {
     return await Promise.race([failure, (async () => {
       const init = await connection.sendRequest('initialize', {
         processId: process.pid, rootUri: pathToFileURL(root).href,
-        capabilities: { general: { positionEncodings: ['utf-16'] }, workspace: { configuration: true }, window: { workDoneProgress: true } },
+        capabilities: { general: { positionEncodings: ['utf-16'] }, workspace: { configuration: true }, window: { workDoneProgress: true }, textDocument: { callHierarchy: { dynamicRegistration: false } } },
         workspaceFolders: [{ uri: pathToFileURL(root).href, name: path.basename(root) }],
       });
       if (init?.capabilities?.positionEncoding && init.capabilities.positionEncoding !== 'utf-16') throw new Error('Language server does not support UTF-16 positions');
-      if (!init?.capabilities?.referencesProvider) throw new Error('Language server does not support finding references');
+      const capability = operation === 'rename' ? 'renameProvider' : operation === 'definition' ? 'definitionProvider' : operation === 'implementation' ? 'implementationProvider'
+        : ['callers', 'callees', 'impact', 'tests'].includes(operation) ? 'callHierarchyProvider' : 'referencesProvider';
+      if (!init?.capabilities?.[capability]) throw new Error(`Language server does not support ${operation}`);
       await connection.sendNotification('initialized', {});
       initialized = true;
       await connection.sendNotification('textDocument/didOpen', { textDocument: { uri, languageId: language, version: 1, text } });
@@ -156,13 +347,36 @@ export async function symbolReferences(cwd, p) {
         if (!info?.success || info.body?.languageServiceDisabled) throw new Error('TypeScript project could not be initialized');
         if (!info.body?.configFileName || info.body.configFileName.includes('inferredProject')) {
           scope = 'No TypeScript project configuration was found; results may not include other files.';
+          if (operation === 'rename') throw new Error('Rename requires a TypeScript or JavaScript project configuration so references are not limited to an inferred file');
         }
       }
-      const result = await connection.sendRequest('textDocument/references', {
-        textDocument: { uri }, position: { line: p.line - 1, character: p.column - 1 }, context: { includeDeclaration: false },
-      });
+      const position = { line: p.line - 1, character: p.column - 1 };
+      let result;
+      if (operation === 'rename') {
+        const edit = await connection.sendRequest('textDocument/rename', { textDocument: { uri }, position, newName: p.newName });
+        if (await fs.readFile(file, 'utf8') !== text) throw new Error('File changed during analysis; reopen it and try again');
+        return { ...(await renamePreview(root, edit, uri)), language, scope, operation };
+      } else if (['callers', 'callees', 'impact', 'tests'].includes(operation)) {
+        result = await hierarchy(connection, uri, position, root, operation);
+        if (operation === 'tests') {
+          if (!init.capabilities.referencesProvider) throw new Error('Language server does not support finding references for test discovery');
+          const direct = await connection.sendRequest('textDocument/references', { textDocument: { uri }, position, context: { includeDeclaration: false } });
+          const loc = await locations(direct, root);
+          const tests = new Map();
+          for (const item of [...result.references, ...loc.references]) {
+            if (likelyTest(item.path)) tests.set(JSON.stringify([item.path, item.line, item.column]), item);
+          }
+          result = { references: [...tests.values()], outside: result.outside + loc.outside, truncated: result.truncated || loc.truncated };
+        }
+      } else {
+        const method = operation === 'definition' ? 'textDocument/definition' : operation === 'implementation' ? 'textDocument/implementation' : 'textDocument/references';
+        const raw = await connection.sendRequest(method, {
+          textDocument: { uri }, position, ...(operation === 'references' ? { context: { includeDeclaration: false } } : {}),
+        });
+        result = await locations(raw == null ? null : Array.isArray(raw) ? raw : [raw], root);
+      }
       if (await fs.readFile(file, 'utf8') !== text) throw new Error('File changed during analysis; reopen it and try again');
-      return { ...(await locations(result, root)), language, scope };
+      return { ...result, language, scope, operation };
     })()]);
   } finally {
     clearTimeout(timer);

@@ -1,9 +1,9 @@
 <script>
   import { renderContent } from '../lib/diff.js';
-  let { text, highlight = null, onSelect = null } = $props();
+  let { text, path = null, highlight = null, onSelect = null } = $props();
   let el = $state();
   $effect(() => {
-    if (el && text != null) renderContent(el, text, { highlight });
+    if (el && text != null) renderContent(el, text, { highlight, path });
   });
 
   function selectedText() {

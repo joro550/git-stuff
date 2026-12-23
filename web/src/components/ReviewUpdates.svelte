@@ -44,6 +44,6 @@
       {:else}<span class="text-sm opacity-60">No file changes.</span>{/each}
     </div>
     {#if active && diff == null && !error}<Spinner label="Loading diff…" />
-    {:else if diff != null}<DiffView {diff} />{/if}
+    {:else if diff != null}<DiffView {diff} opts={{ path: active }} />{/if}
   {/if}
 </div>

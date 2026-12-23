@@ -951,7 +951,7 @@
             {:else if fileDiff.error}
               <ErrorBox message={fileDiff.error} />
             {:else}
-              <DiffView diff={fileDiff.diff} bind:ctl />
+              <DiffView diff={fileDiff.diff} opts={{ path: active }} bind:ctl />
             {/if}
           {:else}
             <div class="p-3 flex flex-col gap-2 max-w-3xl">

@@ -4,6 +4,7 @@
   import { api, act } from '../lib/api.js';
   import ErrorBox from './ErrorBox.svelte';
   import { parseConflicts, resolutionText, buildFile } from '../lib/conflicts.js';
+  import { highlightCode, highlightLines } from '../lib/syntax.js';
 
   let { path, content } = $props();
   const parsed = parseConflicts(content);
@@ -79,13 +80,14 @@
   {#if showBase && !conflicts.some((c) => c.base) && base?.content != null}
     <details class="m-3 border rounded-box" open>
       <summary class="p-2 font-semibold text-xs">Base version (whole file)</summary>
-      <pre class="p-2 whitespace-pre-wrap break-all text-xs font-mono">{base.content}</pre>
+      <pre class="p-2 whitespace-pre-wrap break-all text-xs font-mono">{@html highlightCode(base.content, path)}</pre>
     </details>
   {/if}
 
   {#each parsed.segments as seg, si (si)}
     {#if seg.type === 'common'}
-      <pre class="px-3 py-1 text-xs opacity-60 whitespace-pre-wrap break-all font-mono">{#each preview(seg.lines) as l, li (li)}{l === null ? `   ⋯ ${seg.lines.length - 6} unchanged lines ⋯\n` : `${l}\n`}{/each}</pre>
+      {@const highlighted = highlightLines(seg.lines.join('\n'), path)}
+      <pre class="px-3 py-1 text-xs opacity-60 whitespace-pre-wrap break-all font-mono">{#each preview(highlighted) as l, li (li)}{#if l === null}   ⋯ {seg.lines.length - 6} unchanged lines ⋯{'\n'}{:else}{@html l}{'\n'}{/if}{/each}</pre>
     {:else}
       {@const i = parsed.segments.slice(0, si).filter((s) => s.type === 'conflict').length}
       {@const r = res[i]}
@@ -103,7 +105,7 @@
         <div class="grid grid-cols-3 divide-x divide-base-300 text-xs font-mono">
           <div class="cf-ours min-w-0">
             <div class="px-2 py-1 font-sans font-semibold border-b border-base-300">{sides.ours.title} <span class="font-normal opacity-60">{sides.ours.sub}</span></div>
-            <pre class="p-2 whitespace-pre-wrap break-all">{seg.ours.join('\n') || ' '}</pre>
+            <pre class="p-2 whitespace-pre-wrap break-all">{@html highlightCode(seg.ours.join('\n'), path) || ' '}</pre>
           </div>
           <div class="min-w-0 bg-base-100">
             <div class="px-2 py-1 font-sans font-semibold border-b border-base-300">Result <span class="font-normal opacity-60">{r ? 'editable' : 'pick a side or type here'}</span></div>
@@ -113,16 +115,19 @@
               placeholder="Unresolved — the conflict markers stay in the file"
               value={r?.text ?? ''}
               oninput={(e) => (res[i] = { choice: 'custom', text: e.currentTarget.value })}></textarea>
+            {#if r}
+              <details class="px-2 pb-2"><summary class="cursor-pointer font-sans">Highlighted result preview</summary><pre class="whitespace-pre-wrap break-all">{@html highlightCode(r.text, path)}</pre></details>
+            {/if}
           </div>
           <div class="cf-theirs min-w-0">
             <div class="px-2 py-1 font-sans font-semibold border-b border-base-300">{sides.theirs.title} <span class="font-normal opacity-60">{sides.theirs.sub}</span></div>
-            <pre class="p-2 whitespace-pre-wrap break-all">{seg.theirs.join('\n') || ' '}</pre>
+            <pre class="p-2 whitespace-pre-wrap break-all">{@html highlightCode(seg.theirs.join('\n'), path) || ' '}</pre>
           </div>
         </div>
         {#if showBase && seg.base}
           <div class="border-t border-base-300 text-xs font-mono">
             <div class="px-2 py-1 font-sans font-semibold">Base <span class="font-normal opacity-60">common ancestor</span></div>
-            <pre class="p-2 whitespace-pre-wrap break-all opacity-70">{seg.base.join('\n') || ' '}</pre>
+            <pre class="p-2 whitespace-pre-wrap break-all opacity-70">{@html highlightCode(seg.base.join('\n'), path) || ' '}</pre>
           </div>
         {/if}
       </div>
