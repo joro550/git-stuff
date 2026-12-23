@@ -104,8 +104,11 @@ browser tab's session. Changes elsewhere in the project or its dependencies do n
 an entry; use **Refresh analysis** to rerun it. Other actions such as hover and reference searches
 still start language servers when requested.
 
-Angular component TypeScript and HTML template analysis uses the project's installed compatible
-`@angular/language-server`, `@angular/language-service` and `typescript` packages. Angular template
+Angular component TypeScript and HTML template analysis prefers the project's installed compatible
+`@angular/language-server`, `@angular/language-service` and `typescript` packages. If project tooling
+is missing, gitstuff uses its bundled Angular 21 server and language service; the Angular project's own
+dependencies must still be installed. A project on another Angular major needs a compatible
+project-installed language service. Angular 21 tooling requires Node 20.19+, 22.12+ or 24+. Angular template
 support depends on the server's capabilities; for example, some versions do not provide an outline,
 inline counts or a call hierarchy. If Angular tooling is missing, component reference counts are
 marked incomplete and rename is blocked rather than silently omitting template edits. Results are
@@ -137,6 +140,16 @@ The Files view also offers:
   module scope and some Angular syntax are not resolved, so results can miss uses or contain false
   positives. Inline and external templates are searched in at most 500 TypeScript or HTML
   files, each up to 256 KiB and 12 MiB total; skipped files are reported.
+- **Angular routes**, available when viewing a TypeScript file, statically maps recognizable route
+  arrays, children, lazy imports, guards and components at the selected revision. Dynamic constructs
+  and unresolved imports are reported; project boundaries may make results incomplete.
+- **Package versions**, available when viewing `package.json`, compares direct dependencies with
+  the nearest ancestor `package-lock.json` (npm lockfile versions 1–3, including v2/v3 workspaces).
+  Non-semver declarations and missing lock entries are reported rather than assumed compatible.
+- **Stack trace** resolves JavaScript/Node, .NET and Python frames at the selected revision.
+  Supply a repository-relative build directory for browser URLs. Local external or inline JavaScript
+  source maps are supported; remote URLs are never fetched. Ambiguous, unavailable and approximate
+  matches are reported. Working-tree build outputs can be used even if ignored by Git.
 - **Dependencies**, which scans up to 500 JavaScript/TypeScript files for static relative imports,
   shows direct imports and importers and detects up to 30 cycles. Package imports, aliases, dynamic
   paths and unsupported languages are not resolved. PR Impact can optionally show the same direct

@@ -19,6 +19,7 @@
   import ErrorBox from '../components/ErrorBox.svelte';
   import CodeKnowledge from '../components/CodeKnowledge.svelte';
   import Investigations from '../components/Investigations.svelte';
+  import StackTrace from '../components/StackTrace.svelte';
 
   let { params } = $props();
   const IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|ico)$/i;
@@ -639,6 +640,27 @@
   {#each [...n.files].sort((a, b) => a.localeCompare(b)) as f (f)}{@render fileItem(f, depth, false)}{/each}
 {/snippet}
 
+{#snippet routeItems(routes, revision)}
+  <ul class="pl-4 border-l border-base-300">
+    {#each routes as route, i (i)}
+      <li class="my-1">
+        <button class="link text-left font-semibold" onclick={() => navigate('files', { rev: revision, path: route.path, line: route.line })}>{route.routePath || '(empty path)'}</button>
+        {#if route.redirect} → {route.redirect}{/if}
+        {#if route.component}
+          <span> — component: </span>
+          {#if route.component.path}<button class="link" onclick={() => navigate('files', { rev: revision, path: route.component.path, line: route.component.line })}>{route.component.label}</button>{:else}{route.component.label}{/if}
+        {/if}
+        {#each route.guards as guard}
+          <span> — {guard.kind}: </span>
+          {#if guard.path}<button class="link" onclick={() => navigate('files', { rev: revision, path: guard.path, line: guard.line })}>{guard.label}</button>{:else}{guard.label}{/if}
+        {/each}
+        {#if route.lazy}<div class="opacity-70 break-all">Lazy: {route.lazy}</div>{/if}
+        {#if route.children.length}{@render routeItems(route.children, revision)}{/if}
+      </li>
+    {/each}
+  </ul>
+{/snippet}
+
 <SplitPane key="files" initial={320}>
   {#snippet a()}
     <div class="pane">
@@ -647,6 +669,7 @@
         <datalist id="files-revs"><option value="WORKTREE"></option><option value="HEAD"></option>{#each refNames() as n (n)}<option value={n}></option>{/each}</datalist>
         <input type="search" class="input input-xs flex-1" placeholder="Find file…" bind:value={query} />
         <button class="btn btn-xs" onclick={() => modal({ title: 'Investigations', wide: true, component: Investigations, props: { path: selected, revision: resolvedRev, line: symbol?.line || highlight, symbol: symbol?.value }, actions: [{ label: 'Close', primary: true }] })}>Investigations</button>
+        <button class="btn btn-xs" onclick={() => modal({ title: 'Stack trace', wide: true, component: StackTrace, props: { revision: resolvedRev }, actions: [{ label: 'Close', primary: true }] })}>Stack trace</button>
         <button class="btn btn-xs" title="Knowledge for the whole repository" onclick={() => { selected = null; knowledgePath = ''; }}>Knowledge</button>
       </div>
       <div class="pane-scroll py-1 text-[12.5px]">
@@ -698,6 +721,8 @@
             <button class="btn btn-xs" disabled={referencesLoading || !/\.(ts|tsx)$/i.test(selected)} title="Compare explicit public TypeScript signatures against a revision" onclick={compareApi}>API changes</button>
             {#if /\.(?:[cm]?[jt]sx?)$/i.test(selected)}<button class="btn btn-xs" disabled={referencesLoading} onclick={() => loadProjectInfo('dependencyGraph')}>Dependencies</button>{/if}
             {#if /\.(?:[cm]?ts|html)$/i.test(selected)}<button class="btn btn-xs" disabled={referencesLoading} onclick={() => loadProjectInfo('angularExplorer')}>Angular explorer</button>{/if}
+            {#if /\.(?:[cm]?ts|tsx)$/i.test(selected)}<button class="btn btn-xs" disabled={referencesLoading} onclick={() => loadProjectInfo('angularRoutes')}>Angular routes</button>{/if}
+            {#if /(^|\/)package\.json$/i.test(selected)}<button class="btn btn-xs" disabled={referencesLoading} onclick={() => loadProjectInfo('packageVersions')}>Package versions</button>{/if}
             <button class="btn btn-xs" disabled={coverageLoading} onclick={loadCoverage}>{coverageLoading ? 'Loading coverage…' : 'Load coverage'}</button>
             {#if coverage}<button class="btn btn-xs" onclick={() => coverage = null}>Hide coverage</button>{/if}
             {#if rev === 'WORKTREE'}
@@ -776,6 +801,26 @@
                   <p class="text-xs opacity-70">TypeScript syntax comparison for this file only. Inferred types, inherited members, re-exports and external consumers are not analyzed.</p>
                   {#if references.reexports}<p>Re-exports were detected and are not compared.</p>{/if}
                   <ul>{#each references.changes as change (`${change.kind}:${change.name}`)}<li>{change.kind}: {change.name}</li>{:else}<li>No explicit signature changes found.</li>{/each}</ul>
+                {:else if references.operation === 'angularRoutes'}
+                  <b>Angular route map</b>
+                  <p class="text-xs opacity-70">Static analysis only; dynamic routes and project boundaries may make this map incomplete.</p>
+                  {#each references.notices as notice}<p class="text-xs">{notice}</p>{/each}
+                  {#each references.groups as group, i (i)}
+                    <div class="mt-2 text-xs">
+                      <button class="link" onclick={() => navigate('files', { rev: references.revision, path: group.path, line: group.line })}>{group.path}:{group.line}</button>
+                      {@render routeItems(group.routes, references.revision)}
+                    </div>
+                  {/each}
+                {:else if references.operation === 'packageVersions'}
+                  <b>Package versions</b>
+                  <p class="text-xs opacity-70">Direct dependencies compared with {references.lock} (npm lockfile v{references.lockfileVersion}). Non-semver specifications cannot be verified; missing entries may reflect the lockfile or installation options.</p>
+                  {#each references.notices as notice}<p class="text-xs">{notice}</p>{/each}
+                  <div class="overflow-auto"><table class="table table-xs">
+                    <thead><tr><th>Package</th><th>Section</th><th>Declared</th><th>Locked</th><th>Status</th></tr></thead>
+                    <tbody>{#each references.dependencies as dependency, i (i)}
+                      <tr><td>{dependency.name}</td><td>{dependency.section}</td><td>{dependency.declared}</td><td>{dependency.version || '—'}{dependency.link ? ' (link)' : ''}</td><td>{dependency.status}{dependency.recorded !== null && dependency.recorded !== dependency.declared ? `; lock recorded ${dependency.recorded}` : ''}</td></tr>
+                    {:else}<tr><td colspan="5">No direct dependencies declared.</td></tr>{/each}</tbody>
+                  </table></div>
                 {:else if references.operation === 'dependencyGraph'}
                   <b>Dependencies: {selected}</b>
                   <p class="text-xs opacity-70">Static relative JavaScript/TypeScript imports only. Aliases, packages, dynamic patterns and unsupported languages are not resolved; {references.unresolved} relative import(s) could not be resolved. Cycles are limited to 30 and may be incomplete.</p>

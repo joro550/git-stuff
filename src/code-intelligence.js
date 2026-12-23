@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
@@ -35,17 +36,37 @@ function serverFor(language, file, root, toolingRoot) {
   if (language === 'angular-template') {
     const projectFile = path.resolve(toolingRoot, path.relative(root, file));
     const projectRequire = createRequire(projectFile);
-    let server;
-    try {
-      server = projectRequire.resolve('@angular/language-server/bin/ngserver');
-      projectRequire.resolve('@angular/language-service/package.json');
-      projectRequire.resolve('typescript/package.json');
-    } catch (err) {
-      if (err.code !== 'MODULE_NOT_FOUND' && err.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw err;
-      throw new Error('Angular template analysis requires the project to install compatible @angular/language-server, @angular/language-service and typescript packages');
+    function resolveProject(name) {
+      try {
+        return projectRequire.resolve(name);
+      } catch (err) {
+        if (err.code !== 'MODULE_NOT_FOUND' && err.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw err;
+        return null;
+      }
     }
-    const probes = [path.dirname(projectFile), toolingRoot].join(',');
-    return { command: process.execPath, args: [server, '--stdio', '--ngProbeLocations', probes, '--tsProbeLocations', probes] };
+    function resolveBundled(name) {
+      try {
+        return require.resolve(name);
+      } catch (err) {
+        if (err.code !== 'MODULE_NOT_FOUND' && err.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw err;
+        throw new Error('Bundled Angular tooling is missing; run npm install in gitstuff');
+      }
+    }
+    const projectServer = resolveProject('@angular/language-server/bin/ngserver');
+    const projectService = resolveProject('@angular/language-service/package.json');
+    const server = projectServer || resolveBundled('@angular/language-server/bin/ngserver');
+    if (!projectService) {
+      resolveBundled('@angular/language-service/package.json');
+      const coreFile = resolveProject('@angular/core/package.json');
+      if (!coreFile) throw new Error('Install the Angular project dependencies with npm install before analyzing templates');
+      const core = JSON.parse(readFileSync(coreFile, 'utf8'));
+      if (typeof core.version !== 'string' || !/^21\./.test(core.version)) {
+        throw new Error(`Bundled Angular 21 tooling cannot safely analyze Angular ${core.version || '(unknown version)'} without a compatible project-installed @angular/language-service`);
+      }
+    }
+    const probes = [path.dirname(projectFile), toolingRoot, path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')].join(',');
+    const scope = !projectServer || !projectService ? 'Using bundled Angular 21 tooling where project tooling is unavailable.' : '';
+    return { command: process.execPath, args: [server, '--stdio', '--ngProbeLocations', probes, '--tsProbeLocations', probes], scope };
   }
   const pkg = language === 'python' ? 'pyright' : 'typescript-language-server';
   const entry = language === 'python' ? 'langserver.index.js' : 'lib/cli.mjs';
@@ -501,7 +522,7 @@ async function analyzeSymbol(cwd, p, toolingRoot = cwd, forceAngular = false) {
   const uri = pathToFileURL(file).href;
   const closed = new Promise((resolve) => child.once('close', resolve));
   let initialized = false;
-  let scope = '';
+  let scope = spec.scope || '';
   try {
     return await Promise.race([failure, (async () => {
       const init = await connection.sendRequest('initialize', {
@@ -555,6 +576,7 @@ async function analyzeSymbol(cwd, p, toolingRoot = cwd, forceAngular = false) {
         if (angularProject && counts.length) {
           try {
             const extra = await analyzeSymbol(root, { ...p, operation: 'angular-counts', positions: counts }, toolingRoot, true);
+            if (extra.scope) scope = [scope, extra.scope].filter(Boolean).join(' ');
             counts.forEach((item, index) => {
               const found = extra.counts[index];
               const unique = new Set(locationsBySymbol[index].map((loc) => JSON.stringify(loc)));
@@ -623,6 +645,7 @@ async function analyzeSymbol(cwd, p, toolingRoot = cwd, forceAngular = false) {
         if (angularProject && operation === 'references') {
           try {
             const extra = await analyzeSymbol(root, p, toolingRoot, true);
+            if (extra.scope) scope = [scope, extra.scope].filter(Boolean).join(' ');
             const unique = new Map(result.references.map((loc) => [JSON.stringify(loc), loc]));
             for (const loc of extra.references) unique.set(JSON.stringify(loc), loc);
             result = { references: [...unique.values()], outside: result.outside + extra.outside, truncated: result.truncated || extra.truncated };

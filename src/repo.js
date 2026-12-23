@@ -18,6 +18,9 @@ import { apiChanges } from './api-changes.js';
 import { fileCoverage } from './coverage.js';
 import { angularAccessibility, runProjectTests } from './project-tools.js';
 import { angularExplorer, dependencyGraph } from './project-explorer.js';
+import { angularRoutes } from './angular-routes.js';
+import { packageVersions } from './package-versions.js';
+import { resolveStackTrace } from './stack-traces.js';
 import {
   FS, LOG_FORMAT, parseLog, parseStatus, parseBranches, BRANCH_FIELDS,
   parseWorktrees, parseBlame, parseNameStatusZ, parseNumstatZ, parseLsTree, parseRemotes,
@@ -864,6 +867,9 @@ export const repoMethods = {
   runProjectTests,
   angularAccessibility,
   angularExplorer,
+  angularRoutes,
+  packageVersions,
+  resolveStackTrace,
   dependencyGraph,
   codeKnowledge,
   codeKnowledgeHistory,

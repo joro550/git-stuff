@@ -118,12 +118,31 @@ test('analyzes historical references and API signatures without changing the wor
   }
 });
 
-test('reports missing project Angular tooling for templates', async () => {
+test('reports missing Angular project dependencies for templates', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gitstuff-angular-'));
   try {
     const text = '<p>{{ title }}</p>\n';
     await fs.writeFile(path.join(dir, 'app.html'), text);
-    await assert.rejects(symbolReferences(dir, { path: 'app.html', line: 1, column: 7, content: text, operation: 'hover' }), /Angular template analysis requires/);
+    await assert.rejects(symbolReferences(dir, { path: 'app.html', line: 1, column: 7, content: text, operation: 'hover' }), /Install the Angular project dependencies/);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('uses bundled Angular tooling for Angular 21 and rejects mismatched fallback versions', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gitstuff-angular-bundled-'));
+  try {
+    const core = path.join(dir, 'node_modules', '@angular', 'core');
+    await fs.mkdir(core, { recursive: true });
+    await fs.writeFile(path.join(core, 'package.json'), JSON.stringify({ name: '@angular/core', version: '21.0.0' }));
+    await fs.writeFile(path.join(dir, 'tsconfig.json'), JSON.stringify({ include: ['*.ts'] }));
+    const text = '<p>{{ title }}</p>\n';
+    await fs.writeFile(path.join(dir, 'app.html'), text);
+    const params = { path: 'app.html', line: 1, column: 8, content: text, operation: 'hover' };
+    const result = await symbolReferences(dir, params);
+    assert.match(result.scope, /bundled Angular 21/);
+    await fs.writeFile(path.join(core, 'package.json'), JSON.stringify({ name: '@angular/core', version: '20.0.0' }));
+    await assert.rejects(symbolReferences(dir, params), /cannot safely analyze Angular 20/);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

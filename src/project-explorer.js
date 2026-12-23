@@ -15,7 +15,7 @@ function inside(root, file) {
   return rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
-async function projectFiles(cwd, revision, selected, matches) {
+export async function projectFiles(cwd, revision, selected, matches) {
   const root = await fs.realpath(cwd);
   const notices = [];
   let entries;
@@ -82,7 +82,7 @@ async function projectFiles(cwd, revision, selected, matches) {
   return { contents, allPaths, notices, revision: resolved };
 }
 
-function relativeImport(file, specifier, files) {
+export function relativeImport(file, specifier, files) {
   if (!specifier.startsWith('.')) return null;
   const base = path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier));
   const stem = base.replace(/\.(?:mjs|cjs|js|jsx)$/i, '');
