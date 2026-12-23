@@ -6,6 +6,7 @@ import path from 'node:path';
 import { symbolReferences, applySymbolRename } from '../src/code-intelligence.js';
 import { apiChanges } from '../src/api-changes.js';
 import { git } from '../src/git.js';
+import { repoMethods } from '../src/repo.js';
 
 test('finds semantic TypeScript references across files and rejects stale contents', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gitstuff-ts-references-'));
@@ -39,6 +40,70 @@ test('finds TypeScript interface implementations', async () => {
     await fs.writeFile(path.join(dir, 'tsconfig.json'), JSON.stringify({ include: ['*.ts'] }));
     const result = await symbolReferences(dir, { path: 'a.ts', line: 1, column: 18, content: text, operation: 'implementation' });
     assert.ok(result.references.some((r) => r.path === 'a.ts' && r.line === 2), JSON.stringify(result));
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('analyzes historical references and API signatures without changing the working tree', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gitstuff-revision-test-'));
+  try {
+    await git(dir, ['init', '-q']);
+    await git(dir, ['config', 'user.name', 'Test']);
+    await git(dir, ['config', 'user.email', 'test@example.test']);
+    const text = 'export function greet(name: string): string { return name; }\n';
+    const changed = 'export function greet(name: number): number { return name; }\n';
+    await fs.writeFile(path.join(dir, 'a.ts'), text);
+    await fs.writeFile(path.join(dir, 'old.ts'), "import { greet } from './a';\ngreet('old');\n");
+    await fs.writeFile(path.join(dir, 'tsconfig.json'), JSON.stringify({ include: ['*.ts'] }));
+    await git(dir, ['add', '.']);
+    await git(dir, ['commit', '-qm', 'old']);
+    const old = (await git(dir, ['rev-parse', 'HEAD'])).stdout.trim();
+    const listed = await repoMethods.listFiles(dir, { rev: 'HEAD' });
+    assert.equal(listed.revision, old);
+    const tree = (await git(dir, ['rev-parse', 'HEAD^{tree}'])).stdout.trim();
+    assert.ok((await repoMethods.listFiles(dir, { rev: tree })).files.includes('a.ts'));
+    await fs.writeFile(path.join(dir, 'a.ts'), changed);
+    await fs.rm(path.join(dir, 'old.ts'));
+    await git(dir, ['add', '-A']);
+    await git(dir, ['commit', '-qm', 'new']);
+    const current = (await git(dir, ['rev-parse', 'HEAD'])).stdout.trim();
+    await fs.writeFile(path.join(dir, 'untracked.ts'), "import { greet } from './a'; greet(1);\n");
+    const status = (await git(dir, ['status', '--porcelain'])).stdout;
+    const request = { rev: old, path: 'a.ts', line: 1, column: 17, content: text };
+    const result = await symbolReferences(dir, request);
+    assert.equal(result.revision, old);
+    assert.ok(result.references.some((r) => r.path === 'old.ts' && r.line === 2), JSON.stringify(result));
+    assert.ok(!result.references.some((r) => r.path === 'untracked.ts'));
+    assert.match(result.scope, /isolated snapshot/);
+    await assert.rejects(symbolReferences(dir, { ...request, content: changed }), /changed since/);
+    await assert.rejects(symbolReferences(dir, { ...request, operation: 'rename', newName: 'welcome' }), /working tree/);
+    const api = await apiChanges(dir, { rev: old, path: 'a.ts', content: text, base: current });
+    assert.equal(api.revision, old);
+    assert.deepEqual(api.changes, [{ name: 'greet', kind: 'changed' }]);
+    await assert.rejects(apiChanges(dir, { rev: old, path: 'a.ts', content: changed, base: current }), /changed since/);
+    assert.equal((await git(dir, ['status', '--porcelain'])).stdout, status);
+    assert.equal(await fs.readFile(path.join(dir, 'a.ts'), 'utf8'), changed);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('finds Python references in the selected historical revision', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gitstuff-py-revision-'));
+  try {
+    await git(dir, ['init', '-q']);
+    await git(dir, ['config', 'user.name', 'Test']);
+    await git(dir, ['config', 'user.email', 'test@example.test']);
+    const text = 'def greet():\n    return 1\n';
+    await fs.writeFile(path.join(dir, 'a.py'), text);
+    await fs.writeFile(path.join(dir, 'b.py'), 'from a import greet\ngreet()\n');
+    await git(dir, ['add', '.']);
+    await git(dir, ['commit', '-qm', 'old']);
+    const old = (await git(dir, ['rev-parse', 'HEAD'])).stdout.trim();
+    await fs.rm(path.join(dir, 'b.py'));
+    const result = await symbolReferences(dir, { rev: old, path: 'a.py', line: 1, column: 5, content: text });
+    assert.ok(result.references.some((r) => r.path === 'b.py' && r.line === 2), JSON.stringify(result));
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

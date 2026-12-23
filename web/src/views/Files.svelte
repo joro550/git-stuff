@@ -22,6 +22,7 @@
 
   let rev = $state(params.rev || 'HEAD');
   let revInput = $state(rev);
+  let resolvedRev = $state(rev);
   let selected = $state(params.path || null);
   let blame = $state(params.blame === '1');
   let query = $state('');
@@ -68,19 +69,31 @@
   const matches = $derived(files && query.trim() ? files.filter((f) => f.toLowerCase().includes(query.trim().toLowerCase())).slice(0, 500) : null);
   const sortedDirs = (n) => [...n.dirs.values()].sort((a, b) => a.name.localeCompare(b.name));
 
+  let treeRequest = 0;
   async function loadFiles(preserveAnalysis = false) {
+    const requestedRev = rev;
+    const my = ++treeRequest;
     treeError = null;
     try {
-      files = (await api('listFiles', { rev })).files;
+      const result = await api('listFiles', { rev: requestedRev });
+      if (my !== treeRequest || rev !== requestedRev) return;
+      resolvedRev = result.revision || requestedRev;
+      files = result.files;
       if (selected) openFile(selected, preserveAnalysis);
     } catch (err) {
+      if (my !== treeRequest || rev !== requestedRev) return;
       treeError = err.message;
       files = [];
+      if (selected) view = { error: err.message };
     }
   }
 
   function changeRev() {
     rev = revInput.trim() || 'HEAD';
+    if (rev !== 'WORKTREE' && operation === 'rename') operation = 'references';
+    clearAnalysis();
+    req++;
+    if (selected) view = { loading: true };
     files = null;
     loadFiles();
   }
@@ -94,6 +107,10 @@
   let req = 0;
   function clearAnalysis() {
     symbol = null;
+    dismissAnalysis();
+  }
+
+  function dismissAnalysis() {
     references = null;
     referencesError = null;
     owners = null;
@@ -110,14 +127,14 @@
     if (!preserve) clearAnalysis();
     selected = f;
     const my = ++req;
-    if (IMAGE_RE.test(f)) return (view = { image: blobUrl(rev, f) });
+    if (IMAGE_RE.test(f)) return (view = { image: blobUrl(resolvedRev, f) });
     if (!preserve) view = { loading: true };
     try {
       if (blame) {
-        const r = await api('blame', { rev, path: f });
+        const r = await api('blame', { rev: resolvedRev, path: f });
         if (my === req) view = { blameHtml: blameHtml(r) };
       } else {
-        const r = await api('fileAt', { rev, path: f });
+        const r = await api('fileAt', { rev: resolvedRev, path: f });
         if (my !== req) return;
         if (preserve && r.content === previous && !r.binary && !r.lfs && !r.tooLarge && !r.missing) return;
         if (preserve) clearAnalysis();
@@ -136,11 +153,13 @@
   }
 
   async function findReferences() {
-    if (!symbol || !view?.content || rev !== 'WORKTREE' || referencesLoading) return;
+    if (!symbol || view?.content == null || referencesLoading) return;
     const current = symbol;
     const file = selected;
     const content = view.content;
     const action = operation;
+    const revision = resolvedRev;
+    const selectedRev = rev;
     if (!trustedForReferences) {
       trustedForReferences = await confirmDialog('Analyze this repository?', 'Language servers read project files and may run project tooling or load project configuration. Only continue if you trust this repository.', { confirmLabel: 'Analyze' });
       if (!trustedForReferences) return;
@@ -154,7 +173,7 @@
       if (!values) return;
       newName = values.newName;
     }
-    if (selected !== file || rev !== 'WORKTREE' || view?.content !== content) {
+    if (selected !== file || rev !== selectedRev || resolvedRev !== revision || view?.content !== content) {
       referencesError = 'The file changed; select the symbol again.';
       return;
     }
@@ -165,8 +184,8 @@
     owners = null;
     ownersError = null;
     try {
-      const result = await api('symbolReferences', { path: file, line: current.line, column: current.column, content, operation: action, newName });
-      if (my === referencesRequest) references = { ...result, symbol: current.value };
+      const result = await api('symbolReferences', { path: file, rev: revision, line: current.line, column: current.column, content, operation: action, newName });
+      if (my === referencesRequest && rev === selectedRev && resolvedRev === revision) references = { ...result, symbol: current.value };
     } catch (err) {
       if (my === referencesRequest) referencesError = err.message;
     } finally {
@@ -195,11 +214,12 @@
     if (!references || ownersLoading) return;
     const my = referencesRequest;
     const paths = [...new Set([selected, ...references.references.map((item) => item.path)])];
+    const revision = references.revision || 'HEAD';
     ownersLoading = true;
     ownersError = null;
     try {
       const prefs = loadKnowledgePreferences(localStorage, app.repo);
-      const result = await api('reviewKnowledge', { rev: 'HEAD', paths });
+      const result = await api('reviewKnowledge', { rev: revision, paths });
       if (my === referencesRequest) owners = { ...result, people: groupContributors(result.contributors, prefs.aliases, prefs.inactive) };
     } catch (err) {
       if (my === referencesRequest) ownersError = err.message;
@@ -209,16 +229,18 @@
   }
 
   async function compareApi() {
-    if (!selected || !view?.content || rev !== 'WORKTREE' || referencesLoading) return;
+    if (!selected || view?.content == null || referencesLoading) return;
     const file = selected;
     const content = view.content;
+    const revision = resolvedRev;
+    const selectedRev = rev;
     const values = await formDialog('Compare public API', [{ name: 'base', label: 'Baseline revision', value: 'HEAD' }], {
       confirmLabel: 'Compare',
       intro: 'Compare explicit TypeScript function and public method signatures in this file.',
       validate: (v) => v.base.trim() ? null : 'Enter a baseline revision',
     });
     if (!values) return;
-    if (selected !== file || rev !== 'WORKTREE' || view?.content !== content) {
+    if (selected !== file || rev !== selectedRev || resolvedRev !== revision || view?.content !== content) {
       referencesError = 'The file changed; reopen it and compare again.';
       return;
     }
@@ -227,8 +249,8 @@
     referencesError = null;
     references = null;
     try {
-      const result = await api('apiChanges', { path: file, content, base: values.base.trim() });
-      if (my === referencesRequest) references = { ...result, operation: 'api' };
+      const result = await api('apiChanges', { path: file, content, rev: revision, base: values.base.trim() });
+      if (my === referencesRequest && rev === selectedRev && resolvedRev === revision) references = { ...result, operation: 'api' };
     } catch (err) {
       if (my === referencesRequest) referencesError = err.message;
     } finally {
@@ -338,7 +360,7 @@
           <Badge>{rev}</Badge>
           <div class="flex-1"></div>
           <Toggle label="Blame" bind:checked={blame} onchange={() => openFile(selected)} />
-          {#if rev === 'WORKTREE' && view?.content != null && !blame}
+          {#if view?.content != null && !blame}
             <select class="select select-xs" aria-label="Code intelligence action" bind:value={operation} disabled={referencesLoading}>
               <option value="references">References</option>
               <option value="definition">Go to definition</option>
@@ -347,7 +369,7 @@
               <option value="callees">Callees</option>
               <option value="impact">Change impact</option>
               <option value="tests">Relevant tests</option>
-              <option value="rename">Rename preview</option>
+              {#if rev === 'WORKTREE'}<option value="rename">Rename preview</option>{/if}
             </select>
             <button class="btn btn-xs" disabled={!symbol || referencesLoading} title="Select a symbol in the file first" onclick={findReferences}>{referencesLoading ? 'Analyzing…' : 'Analyze symbol'}</button>
             <button class="btn btn-xs" disabled={referencesLoading || !/\.(ts|tsx)$/i.test(selected)} title="Compare explicit public TypeScript signatures against a revision" onclick={compareApi}>API changes</button>
@@ -376,8 +398,16 @@
             <table class="diff-table">{@html view.blameHtml}</table>
           </div>
         {:else}
-          {#if rev === 'WORKTREE'}
-            <div class="p-2 text-xs opacity-70">Select a symbol and choose an analysis. Results use the working tree and depend on the language server's project analysis.</div>
+          {#if view.content != null}
+            <div class="p-2 text-xs opacity-70">Select a symbol and choose an analysis. {rev === 'WORKTREE' ? 'Results use the working tree.' : 'Results use an isolated snapshot of this revision; rename is available only in the working tree.'} Results depend on the language server's project analysis.</div>
+            {#if referencesLoading || referencesError || references}
+            <section class="sticky top-0 z-[2] bg-base-100 border-b border-base-300 shadow-sm max-h-[45vh] overflow-auto" aria-label="Code analysis results">
+              <div class="sticky top-0 z-[1] flex items-center gap-2 px-2 py-1 bg-base-200 border-b border-base-300">
+                <b class="text-xs">Code analysis</b>
+                <span class="flex-1"></span>
+                <button class="btn btn-ghost btn-xs" onclick={dismissAnalysis} aria-label="Close code analysis">✕</button>
+              </div>
+              {#if referencesLoading}<div class="p-2 text-xs">Analyzing…</div>{/if}
             {#if referencesError}<div class="p-2"><ErrorBox message={referencesError} /></div>{/if}
             {#if references}
               <div class="p-2 border-b border-base-300">
@@ -405,19 +435,21 @@
                 {#if references.scope}<p>{references.scope}</p>{/if}
                 <p class="text-xs opacity-70">{references.operation === 'tests' ? 'Tests are identified by file names and paths, not coverage. Direct references and up to two caller levels are considered.' : references.operation === 'impact' ? 'Up to two caller levels are shown; this is not an exhaustive dependency graph.' : 'References can include imports as well as calls. Dynamic or unresolved uses may be missing.'}</p>
                 <ul>{#each references.references as ref, index (`${ref.path}:${ref.line}:${ref.column}:${index}`)}
-                  <li style:padding-left="{Math.max(0, (ref.depth || 1) - 1) * 16}px"><button class="link text-left" onclick={() => navigate('files', { rev: 'WORKTREE', path: ref.path, line: ref.line })}>{ref.name ? (references.operation === 'callees' ? `${ref.via} → ${ref.name} — ` : `${ref.name} → ${ref.via} — `) : ''}{ref.path}:{ref.line}:{ref.column}{ref.calls != null ? ` (${ref.calls} call sites)` : ''}</button></li>
+                  <li style:padding-left="{Math.max(0, (ref.depth || 1) - 1) * 16}px"><button class="link text-left" onclick={() => navigate('files', { rev: references.revision || 'WORKTREE', path: ref.path, line: ref.line })}>{ref.name ? (references.operation === 'callees' ? `${ref.via} → ${ref.name} — ` : `${ref.name} → ${ref.via} — `) : ''}{ref.path}:{ref.line}:{ref.column}{ref.calls != null ? ` (${ref.calls} call sites)` : ''}</button></li>
                 {/each}</ul>
                 <button class="btn btn-xs mt-2" disabled={ownersLoading} onclick={loadOwners}>{ownersLoading ? 'Loading knowledge…' : 'Show knowledge for these files'}</button>
                 {#if ownersError}<ErrorBox message={ownersError} />{/if}
                 {#if owners}
-                  <p class="text-xs opacity-70">Based on Git blame at HEAD, not current uncommitted changes. {owners.omitted} file(s) omitted; {owners.skipped.length} unavailable.</p>
+                  <p class="text-xs opacity-70">Based on Git blame at {references.revision ? references.revision.slice(0, 12) : 'HEAD, not current uncommitted changes'}. {owners.omitted} file(s) omitted; {owners.skipped.length} unavailable.</p>
                   <ul>{#each owners.people as person (person.id)}<li>{person.names[0]?.name || person.id}: {person.lines} attributed lines{person.inactive ? ' (inactive)' : ''}</li>{/each}</ul>
                 {/if}
                 {/if}
               </div>
             {/if}
+            </section>
+            {/if}
           {/if}
-          <ContentView text={view.content} path={selected} {highlight} onSelect={rev === 'WORKTREE' ? (value) => symbol = value : null} />
+          <ContentView text={view.content} path={selected} {highlight} onSelect={(value) => symbol = value} />
         {/if}
       </div>
     </div>

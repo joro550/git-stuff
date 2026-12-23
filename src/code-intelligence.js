@@ -1,10 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import rpc from 'vscode-jsonrpc/node.js';
+import { git, gitOut, safeRef } from './git.js';
 
 const require = createRequire(import.meta.url);
 const MAX_FILE = 2 * 1024 * 1024;
@@ -12,6 +14,8 @@ const MAX_REFERENCES = 3000;
 const MAX_HIERARCHY = 100;
 const MAX_EXPANSIONS = 20;
 const TIMEOUT = 60000;
+const MAX_SNAPSHOT_FILES = 15000;
+const MAX_SNAPSHOT_BYTES = 128 * 1024 * 1024;
 const OPERATIONS = new Set(['references', 'definition', 'implementation', 'callers', 'callees', 'impact', 'tests', 'rename']);
 const renamePreviews = new Map();
 const LANGUAGES = {
@@ -276,6 +280,63 @@ export async function symbolReferences(cwd, p) {
   if (!OPERATIONS.has(operation)) throw new Error('Unsupported symbol operation');
   if (operation === 'rename' && (typeof p.newName !== 'string' || !p.newName || p.newName.length > 200 || /\s|\0/.test(p.newName))) throw new Error('Enter a valid new symbol name');
   if (typeof p.path !== 'string' || !p.path || path.isAbsolute(p.path) || p.path.includes('\0')) throw new Error('Invalid file path');
+  if (!isWithin(path.resolve(cwd), path.resolve(cwd, p.path))) throw new Error('File must be inside the repository');
+  if (!Number.isInteger(p.line) || p.line < 1 || !Number.isInteger(p.column) || p.column < 1) throw new Error('Invalid symbol position');
+  if (!LANGUAGES[path.extname(p.path).toLowerCase()]) throw new Error('References are supported for C#, TypeScript, JavaScript and Python files');
+  if (!p.rev || p.rev === 'WORKTREE') return analyzeSymbol(cwd, p);
+  if (operation === 'rename') throw new Error('Rename is only available in the working tree; historical revisions are read-only');
+  const ref = safeRef(p.rev, 'revision');
+  const revision = await gitOut(cwd, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]);
+  const listing = await git(cwd, ['ls-tree', '-r', '-z', '-l', '--full-tree', revision], { maxBuffer: 16 * 1024 * 1024 });
+  const entries = [];
+  let bytes = 0;
+  let omitted = 0;
+  for (const line of listing.stdout.split('\0')) {
+    if (!line) continue;
+    const match = /^(\d+) (blob|commit) ([0-9a-f]+)\s+(\d+|-)\t([\s\S]+)$/.exec(line);
+    if (!match) throw new Error('Could not read the revision tree');
+    const [, mode, , hash, size, name] = match;
+    if (mode !== '100644' && mode !== '100755') {
+      if (name === p.path.replace(/\\/g, '/')) throw new Error('Historical analysis cannot open symlinks or submodules');
+      omitted++;
+      continue;
+    }
+    bytes += Number(size);
+    entries.push({ hash, size: Number(size), name });
+    if (entries.length > MAX_SNAPSHOT_FILES || bytes > MAX_SNAPSHOT_BYTES) {
+      throw new Error('Revision is too large to analyze in an isolated snapshot (limit: 15,000 files and 128 MiB)');
+    }
+  }
+  const snapshot = await fs.mkdtemp(path.join(os.tmpdir(), 'gitstuff-revision-'));
+  try {
+    const objects = await git(cwd, ['cat-file', '--batch'], {
+      input: entries.map((entry) => entry.hash).join('\n') + '\n',
+      buffer: true,
+      maxBuffer: MAX_SNAPSHOT_BYTES + MAX_SNAPSHOT_FILES * 100,
+      env: { GIT_NO_LAZY_FETCH: '1' },
+    });
+    let offset = 0;
+    for (const entry of entries) {
+      const end = objects.stdout.indexOf(10, offset);
+      if (end < 0 || objects.stdout.toString('ascii', offset, end) !== `${entry.hash} blob ${entry.size}`) throw new Error('Could not read a revision file');
+      offset = end + 1;
+      const file = path.resolve(snapshot, entry.name);
+      if (!isWithin(snapshot, file)) throw new Error('Revision contains an unsafe file path');
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, objects.stdout.subarray(offset, offset + entry.size), { flag: 'wx' });
+      offset += entry.size;
+      if (objects.stdout[offset++] !== 10) throw new Error('Could not read a complete revision file');
+    }
+    const result = await analyzeSymbol(snapshot, p);
+    const notice = `Analyzed revision ${revision.slice(0, 12)} in an isolated snapshot. Untracked dependencies are unavailable${omitted ? '; symlinks and submodules were omitted' : ''}.`;
+    return { ...result, revision, scope: [notice, result.scope].filter(Boolean).join(' ') };
+  } finally {
+    await fs.rm(snapshot, { recursive: true, force: true });
+  }
+}
+
+async function analyzeSymbol(cwd, p) {
+  const operation = p.operation || 'references';
   const root = await fs.realpath(cwd);
   const input = path.resolve(root, p.path);
   if (!isWithin(root, input)) throw new Error('File must be inside the repository');
@@ -283,7 +344,6 @@ export async function symbolReferences(cwd, p) {
   if (!isWithin(root, file)) throw new Error('File must be inside the repository');
   const language = LANGUAGES[path.extname(file).toLowerCase()];
   if (!language) throw new Error('References are supported for C#, TypeScript, JavaScript and Python files');
-  if (!Number.isInteger(p.line) || p.line < 1 || !Number.isInteger(p.column) || p.column < 1) throw new Error('Invalid symbol position');
   const stat = await fs.stat(file);
   if (!stat.isFile() || stat.size > MAX_FILE) throw new Error('File is not a regular file or is too large');
   const text = await fs.readFile(file, 'utf8');

@@ -70,15 +70,25 @@ export async function apiChanges(cwd, p) {
   const root = await fs.realpath(cwd);
   const candidate = path.resolve(root, p.path);
   if (!isWithin(root, candidate)) throw new Error('File must be inside the repository');
-  const file = await fs.realpath(candidate);
-  if (!isWithin(root, file) || path.relative(candidate, file) !== '') throw new Error('API comparison cannot analyze symlinked files or files outside the repository');
-  const bytes = await fs.readFile(file);
+  const relative = path.relative(root, candidate).split(path.sep).join('/');
+  let bytes;
+  let revision = null;
+  if (p.rev && p.rev !== 'WORKTREE') {
+    const ref = safeRef(p.rev, 'revision');
+    revision = await gitOut(cwd, ['rev-parse', '--verify', '--end-of-options', `${ref}^{commit}`]);
+    const blob = await git(cwd, ['cat-file', 'blob', `${revision}:${relative}`], { allowFail: true, buffer: true });
+    if (blob.code !== 0) throw new Error('File is not present at the selected revision');
+    bytes = blob.stdout;
+  } else {
+    const file = await fs.realpath(candidate);
+    if (!isWithin(root, file) || path.relative(candidate, file) !== '') throw new Error('API comparison cannot analyze symlinked files or files outside the repository');
+    bytes = await fs.readFile(file);
+  }
   if (bytes.length > 2 * 1024 * 1024) throw new Error('File is too large to compare');
   const current = bytes.toString('utf8');
   if (p.content !== current) throw new Error('File changed since it was displayed; reopen it and try again');
   const ref = safeRef(p.base || 'HEAD', 'base revision');
   const sha = await gitOut(cwd, ['rev-parse', '--verify', `${ref}^{commit}`]);
-  const relative = path.relative(root, candidate).split(path.sep).join('/');
   const old = await git(cwd, ['cat-file', 'blob', `${sha}:${relative}`], { allowFail: true, buffer: true });
   if (old.code !== 0) throw new Error('File is not present at the selected baseline revision');
   if (old.stdout.length > 2 * 1024 * 1024) throw new Error('Baseline file is too large to compare');
@@ -90,5 +100,5 @@ export async function apiChanges(cwd, p) {
     else if (values.slice().sort().join('\n') !== after.exports.get(name).slice().sort().join('\n')) changes.push({ name, kind: 'changed' });
   }
   for (const name of after.exports.keys()) if (!before.exports.has(name)) changes.push({ name, kind: 'added' });
-  return { base: sha, changes: changes.sort((a, b) => a.name.localeCompare(b.name)), reexports: before.reexports || after.reexports };
+  return { base: sha, revision, changes: changes.sort((a, b) => a.name.localeCompare(b.name)), reexports: before.reexports || after.reexports };
 }

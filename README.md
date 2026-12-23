@@ -86,21 +86,25 @@ proxy, and may not see system VPN or proxy settings.
 
 ## Code knowledge
 
-In Files, switch to `WORKTREE`, select a symbol in a TypeScript, JavaScript, Python or C# file,
-choose an analysis and select **Analyze symbol**. The app starts a language server in the selected repository; only
+In Files, select a symbol in a TypeScript, JavaScript, Python or C# file, choose an analysis and
+select **Analyze symbol**. The results panel stays visible while scrolling and can be closed.
+The app starts a language server in the selected repository; only
 analyze repositories you trust. TypeScript and Python servers are installed with npm dependencies.
 C# support is experimental and additionally requires `csharp-ls` on PATH and a .NET SDK compatible
 with that server and the project. Results are
 the server's reported references, including imports and other non-call references, not a complete
 call graph. Dynamic calls, files outside the server's project, and other unresolved uses can be
-missed. Locations outside the repository are omitted; large results are capped. This does not
-analyze historical revisions or unsaved editor buffers. Definition, implementation and call hierarchy
+missed. Locations outside the repository are omitted; large results are capped. Unsaved editor
+buffers are not analyzed. Historical revisions are pinned to a commit and analyzed in a temporary
+snapshot (up to 15,000 files and 128 MiB), without changing the working tree. Untracked dependencies,
+symlinks and submodules are unavailable and Git LFS files remain pointers in that snapshot, so results may be incomplete or the
+language server may be unable to initialize the project. Definition, implementation and call hierarchy
 availability depends on the language server. Change impact shows at most two levels of callers; the
 test view uses test-file naming conventions and direct references or callers, not coverage. Results
-and expansion are capped. **Show knowledge** uses committed HEAD blame for the listed files and the
-browser's inactive/alias settings.
+and expansion are capped. **Show knowledge** uses blame at the selected commit, or HEAD for working-tree
+analysis, and the browser's inactive/alias settings.
 
-Rename preview lists the server's proposed edits before confirmation. It rejects edits outside the
+Rename preview is available only in `WORKTREE` and lists the server's proposed edits before confirmation. It rejects edits outside the
 repository, file operations, symlinks, hard links and stale files. Changes are checked again before
 writing; TypeScript and JavaScript renames require a project configuration and may still miss consumers
 outside that project. The app attempts to restore earlier files if an error occurs. Applying is not atomic

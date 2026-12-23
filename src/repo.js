@@ -925,8 +925,9 @@ export const repoMethods = {
     }
     const rev = p.rev ? safeRef(p.rev) : 'HEAD';
     if (!(await hasHead(cwd)) && rev === 'HEAD') return { files: [] };
-    const out = await gitOut(cwd, ['ls-tree', '-r', '-z', '--name-only', rev]);
-    return { files: out.split('\0').filter(Boolean) };
+    const revision = await gitOut(cwd, ['rev-parse', '--verify', '--end-of-options', `${rev}^{object}`]);
+    const out = await gitOut(cwd, ['ls-tree', '-r', '-z', '--name-only', revision]);
+    return { files: out.split('\0').filter(Boolean), revision };
   },
 
   async grep(cwd, p) {
