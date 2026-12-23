@@ -20,6 +20,7 @@
   import CodeKnowledge from '../components/CodeKnowledge.svelte';
   import Investigations from '../components/Investigations.svelte';
   import StackTrace from '../components/StackTrace.svelte';
+  import CodeInsights from '../components/CodeInsights.svelte';
 
   let { params } = $props();
   const IMAGE_RE = /\.(png|jpe?g|gif|webp|bmp|ico)$/i;
@@ -755,6 +756,11 @@
           </div>
         {:else}
           {#if view.content != null}
+            {#if /\.(?:[cm]?[jt]sx?)$/i.test(selected)}
+              {#key `${app.repo}:${resolvedRev}:${selected}:${view.content}`}
+                <CodeInsights path={selected} content={view.content} revision={resolvedRev} repo={app.repo} />
+              {/key}
+            {/if}
             {#if coverageError}<div class="p-2"><ErrorBox message={coverageError} /></div>{/if}
             {#if coverage}<p class="p-2 text-xs">LCOV line coverage: green = covered, red = uncovered. The report may be stale; unmarked lines have no coverage data.</p>{/if}
             <div class="p-2 text-xs opacity-70">Select a symbol and choose an analysis. {rev === 'WORKTREE' ? 'Results use the working tree.' : 'Results use an isolated snapshot of this revision; rename is available only in the working tree.'} Results depend on the language server's project analysis.</div>

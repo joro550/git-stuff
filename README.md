@@ -169,6 +169,28 @@ after confirmation.
 
 The Files view also offers:
 
+- **Semantic diff** compares JavaScript/TypeScript conditions, calls and return expressions against
+  the same path at a baseline revision. In Review, **Analyze changed code** defaults to the exact
+  PR merge base and handles a reported old path for renamed files. A missing baseline file is
+  treated as an addition. Pairing is approximate, and other kinds of changes are not analyzed;
+  no results does not mean behavior is unchanged. Files are limited to 256 KiB and overly complex
+  files are rejected.
+- **Suggest tests** uses the same syntactic comparison to suggest branch, boundary, return and call
+  checks. It is local and does not use AI. The copyable Node.js scaffold contains TODO tests, not
+  assertions or verified tests; write and review those before relying on them.
+- **Dead-code candidates** looks for non-exported top-level declarations with no other matching
+  identifier in up to 500 JavaScript/TypeScript files. The scan limits and skipped files are
+  reported. Dynamic access, other languages, generated code and incomplete scans can hide uses;
+  matches may also be unrelated. Optional working-tree LCOV data shows hits on the declaration line
+  only and may be stale. Candidates are not proof that code is safe to remove.
+- **Visualize Node test** runs a selected `.js`, `.mjs` or `.cjs` file directly with Node in the
+  working tree after confirmation. It pauses in the debugger and offers stepping, a call stack,
+  nearby executed source, local values and output. Files requiring a test runner's setup, TypeScript
+  execution or debugging child processes are not supported. Execution has your permissions, can
+  access the network and change files, and is not sandboxed. The debugger listens on a local
+  ephemeral port; source, values and output may contain secrets. Getters are not evaluated. Output
+  is limited to 128 KiB and sessions stop after five minutes or when leaving the view; descendant
+  processes may continue. A Node runtime with built-in WebSocket support is required.
 - **Angular explorer**, which links statically declared components, directives and pipes to their
   templates and styles and finds approximate template uses. Complex selectors, dynamic templates,
   module scope and some Angular syntax are not resolved, so results can miss uses or contain false

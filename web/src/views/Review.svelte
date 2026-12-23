@@ -29,6 +29,7 @@
   import ReviewImpact from '../components/ReviewImpact.svelte';
   import ReviewImpactMap from '../components/ReviewImpactMap.svelte';
   import ReviewVerification from '../components/ReviewVerification.svelte';
+  import ReviewCodeInsights from '../components/ReviewCodeInsights.svelte';
   import { modal } from '../lib/ui.svelte.js';
 
   let { params } = $props();
@@ -970,6 +971,11 @@
               </button>
             </div>
             <div class="px-3 py-1 text-xs opacity-60">{progressKey ? 'Click a line number to start a conversation.' : 'Line comments require the displayed diff to match the PR head and target. Fetch the branches and reload the review.'}</div>
+            {#if /\.(?:[cm]?[jt]sx?)$/i.test(active) && data.headMatches && data.diffHeadSha === data.pr.sha && data.baseMatches && mergeBase}
+              {#key `${app.repo}:${data.pr.sha}:${mergeBase}:${active}`}
+                <ReviewCodeInsights repo={app.repo} path={active} head={data.pr.sha} base={mergeBase} oldPath={files.find((file) => file.path === active)?.oldPath || null} />
+              {/key}
+            {/if}
             {#if unplaced.length}
               <div class="p-2 flex flex-col gap-1 border-b border-base-300">
                 <div class="text-xs opacity-60">Comments on lines not shown in this diff (the code may have changed):</div>

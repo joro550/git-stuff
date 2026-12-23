@@ -15,6 +15,8 @@ import { reviewTemplateMethods } from './review-templates.js';
 import { symbolReferences, applySymbolRename } from './code-intelligence.js';
 import { symbolHistory } from './symbol-history.js';
 import { apiChanges } from './api-changes.js';
+import { semanticDiff, testSuggestions, deadCodeCandidates } from './code-insights.js';
+import { startExecution, executionStatus, controlExecution } from './execution-visualizer.js';
 import { fileCoverage } from './coverage.js';
 import { angularAccessibility, runProjectTests } from './project-tools.js';
 import { angularExplorer, dependencyGraph } from './project-explorer.js';
@@ -868,6 +870,12 @@ export const repoMethods = {
   symbolHistory,
   applySymbolRename,
   apiChanges,
+  semanticDiff,
+  testSuggestions,
+  deadCodeCandidates,
+  startExecution,
+  executionStatus,
+  controlExecution,
   fileCoverage,
   runProjectTests,
   angularAccessibility,
