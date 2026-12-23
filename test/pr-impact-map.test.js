@@ -14,7 +14,7 @@ test('maps import evidence, Angular components, routes and tests at the PR head'
     await git(dir, ['config', 'user.name', 'Test']);
     await git(dir, ['config', 'user.email', 'test@example.test']);
     await fs.writeFile(path.join(dir, 'service.ts'), 'export const value = 1;\n');
-    await fs.writeFile(path.join(dir, 'card.ts'), "import { Component } from '@angular/core';\nimport { value } from './service';\n@Component({ selector: 'app-card', template: '' })\nexport class Card { value = value; }\n");
+    await fs.writeFile(path.join(dir, 'card.ts'), "import { Component, Directive } from '@angular/core';\nimport { value } from './service';\n@Component({ selector: 'app-card', template: '' })\nexport class Card { value = value; }\n@Directive()\nexport class EmptyDirective {}\n");
     await fs.writeFile(path.join(dir, 'app.routes.ts'), "import { Routes } from '@angular/router';\nimport { Card } from './card';\nexport const routes: Routes = [{ path: 'shop', component: Card }];\n");
     await fs.writeFile(path.join(dir, 'service.test.ts'), "import { value } from './service';\nconsole.log(value);\n");
     await fs.writeFile(path.join(dir, 'service.spec.ts'), 'export const fixture = 1;\n');
@@ -31,6 +31,7 @@ test('maps import evidence, Angular components, routes and tests at the PR head'
     assert.deepEqual(card.chain, [{ path: 'card.ts', line: 2, imports: 'service.ts' }]);
     assert.equal(result.importers.find((item) => item.path === 'app.routes.ts').chain.length, 2);
     assert.ok(result.components.some((item) => item.path === 'card.ts' && item.name === 'Card' && item.line === 3));
+    assert.ok(result.notices.some((notice) => notice.includes('unsupported metadata')));
     assert.ok(result.routes.some((item) => item.name === 'shop' && item.path === 'app.routes.ts' && item.via === 'card.ts'));
     assert.ok(result.tests.some((item) => item.path === 'service.test.ts' && item.reason === 'imports affected code'));
     assert.ok(result.tests.some((item) => item.path === 'service.spec.ts' && item.reason === 'matching file name' && item.source === 'service.ts'));

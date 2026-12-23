@@ -4,7 +4,22 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { git } from '../src/git.js';
-import { angularExplorer, dependencyGraph } from '../src/project-explorer.js';
+import { angularDeclarations, angularExplorer, dependencyGraph } from '../src/project-explorer.js';
+
+test('Angular declarations skip absent or dynamic decorator metadata without stopping the scan', () => {
+  const source = `import { Component, Directive, Pipe } from '@angular/core';
+@Directive() class EmptyDirective {}
+@Component() class EmptyComponent {}
+@Pipe() class EmptyPipe {}
+@Component(metadata) class DynamicComponent {}
+@Component({ selector: 'app-card' }) class Card {}
+`;
+  const notices = [];
+  const declarations = angularDeclarations('components.ts', source, notices);
+  assert.deepEqual(declarations.map((item) => item.name), ['Card']);
+  assert.equal(notices.length, 4);
+  assert.ok(notices.every((notice) => notice.includes('metadata is not a static object')));
+});
 
 test('dependency graph finds relative importers and cycles at the selected revision', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gitstuff-graph-'));

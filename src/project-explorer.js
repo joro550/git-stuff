@@ -175,8 +175,12 @@ export function angularDeclarations(file, text, notices) {
         const call = decorator.expression;
         if (!ts.isCallExpression(call) || !ts.isIdentifier(call.expression)) continue;
         const kind = aliases.get(call.expression.text);
-        if (!['Component', 'Directive', 'Pipe'].includes(kind) || !ts.isObjectLiteralExpression(call.arguments[0])) continue;
+        if (!['Component', 'Directive', 'Pipe'].includes(kind)) continue;
         const object = call.arguments[0];
+        if (!object || !ts.isObjectLiteralExpression(object)) {
+          notices.push(`${file}: ${kind} metadata is not a static object; declaration was not scanned.`);
+          continue;
+        }
         const selector = textValue(property(object, kind === 'Pipe' ? 'name' : 'selector'));
         const templateNode = property(object, 'template');
         const template = textValue(templateNode);
