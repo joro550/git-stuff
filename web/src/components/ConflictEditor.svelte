@@ -2,6 +2,7 @@
   // Three-way conflict editor: for each conflict pick ours / theirs / both, or edit the result directly.
   import { onMount, tick } from 'svelte';
   import { api, act } from '../lib/api.js';
+  import ErrorBox from './ErrorBox.svelte';
   import { parseConflicts, resolutionText, buildFile } from '../lib/conflicts.js';
 
   let { path, content } = $props();
@@ -11,14 +12,22 @@
   let res = $state(conflicts.map(() => null));
   let sides = $state({ ours: { title: 'Ours', sub: '' }, theirs: { title: 'Theirs', sub: '' } });
   let showBase = $state(false);
+  let base = $state.raw(null);
+  let loadError = $state(null);
   let root = $state();
-  const hasBase = conflicts.some((c) => c.base);
+  const hasBase = $derived(conflicts.some((c) => c.base) || base?.content != null);
 
   const resolvedCount = $derived(res.filter(Boolean).length);
   const done = $derived(resolvedCount === conflicts.length);
 
   onMount(async () => {
-    sides = await api('conflictSides').catch(() => sides);
+    try {
+      const [labels, versions] = await Promise.all([api('conflictSides'), api('conflictVersions', { path })]);
+      sides = labels;
+      base = versions.base;
+    } catch (err) {
+      loadError = err.message;
+    }
   });
 
   function choose(i, choice) {
@@ -37,7 +46,7 @@
 
   function save(markResolved) {
     const file = buildFile(parsed, res.map((r) => (r ? { text: r.text } : null)));
-    return act('saveFile', { path, content: file, markResolved }, { success: markResolved ? `${path} resolved` : `Saved ${path} (${conflicts.length - resolvedCount} conflict(s) left)` });
+    return act('saveFile', { path, content: file, expected: content, markResolved }, { success: markResolved ? `${path} resolved` : `Saved ${path} (${conflicts.length - resolvedCount} conflict(s) left)` });
   }
 
   const lineCount = (t) => Math.max(1, t.split('\n').length);
@@ -52,6 +61,7 @@
 </script>
 
 <div bind:this={root} class="flex flex-col">
+  {#if loadError}<ErrorBox message={loadError} />{/if}
   <div class="sticky top-0 z-[3] flex flex-wrap items-center gap-2 px-3 py-2 bg-base-200 border-b border-base-300">
     <b>{resolvedCount} / {conflicts.length} conflicts resolved</b>
     <progress class="progress {done ? 'progress-success' : 'progress-warning'} w-28" value={resolvedCount} max={conflicts.length}></progress>
@@ -65,6 +75,13 @@
     <button class="btn btn-xs" title="Write the file, keeping markers for unresolved conflicts" onclick={() => save(false)}>Save</button>
     <button class="btn btn-xs btn-primary" disabled={!done} title={done ? '' : 'Resolve every conflict first'} onclick={() => save(true)}>Save & mark resolved</button>
   </div>
+
+  {#if showBase && !conflicts.some((c) => c.base) && base?.content != null}
+    <details class="m-3 border rounded-box" open>
+      <summary class="p-2 font-semibold text-xs">Base version (whole file)</summary>
+      <pre class="p-2 whitespace-pre-wrap break-all text-xs font-mono">{base.content}</pre>
+    </details>
+  {/if}
 
   {#each parsed.segments as seg, si (si)}
     {#if seg.type === 'common'}

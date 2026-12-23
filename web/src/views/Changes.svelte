@@ -78,6 +78,42 @@
 
   const applyPatch = (patch, opts) => act('applyPatch', { patch, ...opts }, {});
 
+  function exportPatch() {
+    const patch = selCount ? ctl?.selectionPatch(false) : result.diff;
+    if (!patch) return toast('No text patch to export', 'error');
+    const url = URL.createObjectURL(new Blob([patch], { type: 'text/x-patch' }));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${(result.f?.path.split(/[\\/]/).pop() || 'changes').replace(/[<>:"/\\|?*]/g, '_')}.patch`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function importPatch(event) {
+    const input = event.currentTarget;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    if (file.size > 8 * 1024 * 1024) return toast('Patch exceeds the 8 MiB limit', 'error');
+    try {
+      const patch = await file.text();
+      if (!patch.trim()) return toast('Patch is empty', 'error');
+      const values = await formDialog('Import patch', [
+        { name: 'target', label: 'Apply to', type: 'radio', value: 'working', options: [
+          { value: 'working', label: 'Working tree' },
+          { value: 'index', label: 'Index (staged changes)' },
+        ] },
+      ], { confirmLabel: 'Check patch', intro: `Check ${file.name} before applying it.` });
+      if (!values) return;
+      const cached = values.target === 'index';
+      await api('applyPatch', { patch, cached, check: true });
+      if (!(await confirmDialog('Apply patch?', `${file.name} passed Git's applicability check. Apply it to the ${cached ? 'index' : 'working tree'}?`, { confirmLabel: 'Apply patch' }))) return;
+      await act('applyPatch', { patch, cached }, { success: 'Patch applied' });
+    } catch (err) {
+      toast(`Could not import patch: ${err.message}`, 'error');
+    }
+  }
+
   const hunkActions = $derived(
     selKind === 'staged'
       ? [{ label: 'Unstage hunk', reverse: true, run: (patch) => applyPatch(patch, { cached: true, reverse: true }) }]
@@ -287,6 +323,7 @@
       <div class="pane-toolbar">
         <b>Changes</b>
         <div class="flex-1"></div>
+        <label class="btn btn-xs">Import patch…<input type="file" accept=".patch,.diff,text/plain" class="hidden" onchange={importPatch} /></label>
         <button class="btn btn-xs" title="Stage everything" onclick={() => act('stageAll', {}, {})}>Stage all</button>
         <button class="btn btn-xs" title="Unstage everything" onclick={() => act('unstageAll', {}, {})}>Unstage all</button>
         {#if canAbsorb}<button class="btn btn-xs" data-absorb-button title="Fold these changes into the earlier commits (or lower stacked branches) they belong to" onclick={() => absorb()}>⤵ Absorb</button>{/if}
@@ -316,6 +353,9 @@
           <span class="min-w-0 truncate"><b>{parts.name}</b>{#if parts.dir}<span class="file-dir"> {parts.dir}</span>{/if}</span>
           <Badge kind={f.kind === 'staged' ? 'branch' : f.kind === 'conflicted' ? 'danger' : 'neutral'}>{f.kind}</Badge>
           <div class="flex-1"></div>
+          {#if result.diff && f.kind !== 'conflicted'}
+            <button class="btn btn-xs" title={selCount ? 'Export selected lines' : 'Export this file diff'} onclick={exportPatch}>Export patch{selCount ? ` (${selCount} lines)` : ''}</button>
+          {/if}
           {#if selCount && f.kind === 'unstaged'}
             <button class="btn btn-xs btn-primary" onclick={() => applyPatch(ctl.selectionPatch(false), { cached: true })}>Stage {selCount} line(s)</button>
           {/if}

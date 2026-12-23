@@ -63,6 +63,13 @@ PR inactivity alerts default to three days and can be changed under Settings →
 and GitLab use the host's update time. Azure DevOps checks creation, pushes and comments, but other
 activity may not be reflected. Alerts are deduplicated until activity changes or the app restarts.
 
+Use **Remember reviewed** to save the verified PR head locally, then **Since review** to compare it
+directly with the current head, including after a force push. The saved commit must still be available
+locally; this comparison does not offer line comments. Reviewers can be requested or removed using a
+GitHub username, GitLab numeric user ID or Azure DevOps identity ID. Provider policies and permissions
+still apply. Check output is shown when supplied by GitHub; GitLab job traces and Azure build logs can
+be opened in the review, subject to permissions, with logs limited to 256 KiB.
+
 Completion displays the available checks and conversation warnings, but the hosting service remains
 the authority on merge policies. Some checks or build details may be unavailable due to permissions
 or provider limits. GitLab request-changes uses its GraphQL API; GitLab and Azure post the explanatory
@@ -87,6 +94,25 @@ is limited to 200 files, with an option to analyze all. Binary files, files over
 submodules are excluded and reported; history is capped at 10,000 commits. Folder activity counts
 file touches in the 90 days before the selected commit. WORKTREE uses committed HEAD and excludes
 uncommitted changes.
+
+Knowledge handover plans are saved in `.gitstuff/knowledge-handoffs.json` in the working tree; commit
+that file to share plans. The editor detects changes made since the plan was loaded.
+
+## Other workflows
+
+- Search can include recent repositories; missing or inaccessible repositories report individual errors.
+- Changes can export a text diff or selected lines as a patch. Import checks the patch with Git before
+  confirmation and can apply it to the working tree or index.
+- Worktree pruning previews stale metadata and does not delete worktree folders or branches.
+- The conflict editor compares ours, theirs and the result, and can show the base version. Saving
+  refuses to overwrite a file that has changed since it was opened.
+- Tags → Build release generates editable notes from merged requests whose merge commits are present
+  locally. The first page of provider results is examined; missing commits and truncated results are
+  reported. GitHub and GitLab publication pushes a tag before creating a release, so a failed release
+  request can leave the tag behind. Azure DevOps creates a remote Git tag only; download notes separately.
+  Publication requires confirmation and the target commit is fixed when notes are generated.
+- Settings → Repository health checks Git, the working tree, identity and optional LFS. Host
+  connectivity is checked separately and does not send the access token.
 
 ## Security
 

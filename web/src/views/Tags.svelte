@@ -3,7 +3,8 @@
   import { api, act } from '../lib/api.js';
   import { app, useRefresh } from '../lib/state.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
-  import { contextMenu, confirmDialog, copyText } from '../lib/ui.svelte.js';
+  import { contextMenu, confirmDialog, copyText, modal } from '../lib/ui.svelte.js';
+  import ReleaseBuilder from '../components/ReleaseBuilder.svelte';
   import { relTime, fmtDate } from '../lib/format.js';
   import { createTag, checkout, createBranch } from '../lib/actions.js';
   import Badge from '../components/Badge.svelte';
@@ -57,6 +58,7 @@
     <b>Tags</b>
     <input type="search" class="input input-xs w-56" placeholder="Filter tags…" bind:value={filter} />
     <div class="flex-1"></div>
+    <button class="btn btn-xs" onclick={() => modal({ title: 'Build release', wide: true, component: ReleaseBuilder, actions: [{ label: 'Close', primary: true }] })}>Build release…</button>
     <button class="btn btn-xs" onclick={() => act('fetch', { all: true, tags: true }, { success: 'Fetched tags', label: 'Fetching' })}>Fetch tags</button>
     <button class="btn btn-xs" onclick={() => act('pushTags', {}, { success: 'All tags pushed', label: 'Pushing' })}>Push all tags</button>
     <button class="btn btn-xs btn-primary" onclick={() => createTag('HEAD')}>+ New tag</button>

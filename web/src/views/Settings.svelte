@@ -6,6 +6,7 @@
   import Badge from '../components/Badge.svelte';
   import CodeHosting from '../components/CodeHosting.svelte';
   import NotificationSettings from '../components/NotificationSettings.svelte';
+  import RepositoryHealth from '../components/RepositoryHealth.svelte';
   import { tick } from 'svelte';
 
   let { params = {} } = $props();
@@ -109,6 +110,8 @@
         </div></div>
 
         <CodeHosting />
+
+        <RepositoryHealth />
 
         <NotificationSettings />
 

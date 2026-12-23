@@ -99,6 +99,18 @@ test('rendering a large diff on demand exposes the new controller', () => {
   }
 });
 
+test('patch applicability check does not change the working tree', async () => {
+  const original = 'a\nb\nc\nd\ne\n';
+  write('a\nchanged\nc\nd\ne\n');
+  const { diff } = await m.diffFile(dir, { path: 'f.txt', kind: 'unstaged' });
+  write(original);
+  await m.applyPatch(dir, { patch: diff, check: true });
+  assert.equal(read(), original);
+  await m.applyPatch(dir, { patch: diff });
+  assert.equal(read(), 'a\nchanged\nc\nd\ne\n');
+  write(original);
+});
+
 test('stage selected lines only (forward patch)', async () => {
   write('a\nB\nc\nd\nE\nnew\n');
   const { diff } = await m.diffFile(dir, { path: 'f.txt', kind: 'unstaged', context: 10 });

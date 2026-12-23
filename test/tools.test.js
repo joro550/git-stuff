@@ -81,6 +81,30 @@ test('dashboard API lists and removes recently opened repositories', async () =>
   }
 });
 
+test('worktree prune preview leaves stale records intact', async () => {
+  const wt = path.join(home, 'preview-worktree');
+  const moved = path.join(home, 'moved-worktree');
+  await g('worktree', 'add', '-q', '--detach', wt, 'HEAD');
+  try {
+    fs.renameSync(wt, moved);
+    const preview = await m.pruneWorktrees(dir, { dryRun: true });
+    assert.match(preview.output, /Removing worktrees/);
+    assert.equal((await m.worktrees(dir)).worktrees.some((w) => path.resolve(w.path).toLowerCase() === path.resolve(wt).toLowerCase() && w.prunable), true);
+    await m.pruneWorktrees(dir);
+    assert.equal((await m.worktrees(dir)).worktrees.some((w) => path.resolve(w.path).toLowerCase() === path.resolve(wt).toLowerCase()), false);
+  } finally {
+    fs.rmSync(moved, { recursive: true, force: true });
+  }
+});
+
+test('repository health reports Git, identity and working tree checks', async () => {
+  const { checks } = await m.repoHealth(dir);
+  assert.equal(checks.find((c) => c.name === 'Git').ok, true);
+  assert.equal(checks.find((c) => c.name === 'Repository').ok, true);
+  assert.equal(checks.find((c) => c.name === 'Commit name').detail, 'T');
+  assert.ok(checks.some((c) => c.name === 'Git LFS (optional)'));
+});
+
 test('manual bisect: good/bad marks converge on the first bad commit', async () => {
   assert.equal((await m.bisectStatus(dir)).active, false);
   await assert.rejects(m.bisectStart(dir, { bad: 'HEAD', good: [] }), /good commit/);
@@ -119,6 +143,9 @@ test('conflict sides are labelled and a resolved file can be saved and marked re
   assert.equal(sides.ours.sub, 'main');
   assert.equal(sides.theirs.sub, 'other');
   await assert.rejects(m.saveFile(dir, { path: '../escape.txt', content: 'x' }), /outside/);
+  const original = fs.readFileSync(path.join(dir, 'value.txt'), 'utf8');
+  await assert.rejects(m.saveFile(dir, { path: 'value.txt', content: 'merged\n', expected: 'old' }), /changed since/);
+  assert.equal(fs.readFileSync(path.join(dir, 'value.txt'), 'utf8'), original);
   await m.saveFile(dir, { path: 'value.txt', content: 'merged\n', markResolved: true });
   assert.equal((await m.overview(dir)).status.conflicted.length, 0);
   await g('commit', '-q', '--no-edit');

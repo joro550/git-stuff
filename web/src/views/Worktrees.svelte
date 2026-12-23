@@ -3,7 +3,7 @@
   import { api, act } from '../lib/api.js';
   import { app, useRefresh } from '../lib/state.svelte.js';
   import { navigate } from '../lib/router.svelte.js';
-  import { contextMenu, formDialog, confirmDialog, copyText } from '../lib/ui.svelte.js';
+  import { contextMenu, formDialog, confirmDialog, copyText, toast } from '../lib/ui.svelte.js';
   import { relTime } from '../lib/format.js';
   import { openRepo } from '../lib/session.js';
   import { refNames, localBranchNames } from '../lib/actions.js';
@@ -60,6 +60,19 @@
     if (r) act('removeWorktree', { path: w.path, force: r.force }, { success: 'Worktree removed' });
   }
 
+  async function prune() {
+    try {
+      const preview = await api('pruneWorktrees', { dryRun: true });
+      if (!preview.output) return toast('No stale worktree records to prune', 'info');
+      const ok = await confirmDialog('Prune stale worktree records?', 'Git will remove stale worktree metadata. Existing worktree folders and branches are not deleted.', {
+        danger: true, confirmLabel: 'Prune', details: preview.output,
+      });
+      if (ok) await act('pruneWorktrees', {}, { success: 'Pruned stale worktree records' });
+    } catch (err) {
+      error = err.message;
+    }
+  }
+
   async function addWorktree(preBranch) {
     const top = app.overview.top;
     const base = top.replace(/[\\/][^\\/]+$/, '');
@@ -99,7 +112,7 @@
     <b>Worktrees</b>
     <span class="text-xs opacity-60">Check out several branches at once in separate folders.</span>
     <div class="flex-1"></div>
-    <button class="btn btn-xs" onclick={() => act('pruneWorktrees', {}, { success: 'Pruned stale worktrees' })}>Prune stale</button>
+    <button class="btn btn-xs" onclick={prune}>Prune stale…</button>
     <button class="btn btn-xs btn-primary" onclick={() => addWorktree()}>+ Add worktree</button>
   </div>
   <div class="pane-scroll p-4">

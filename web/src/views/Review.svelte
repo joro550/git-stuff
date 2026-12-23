@@ -14,7 +14,7 @@
   import { reviewDependencies } from '../lib/review-dependencies.js';
   import { loadKnowledgePreferences, groupContributors } from '../lib/knowledge.js';
   import { loadReviewFilters, saveReviewFilters } from '../lib/review-filters.js';
-  import { confirmDialog, formDialog, toast } from '../lib/ui.svelte.js';
+  import { confirmDialog, formDialog, toast, outputDialog } from '../lib/ui.svelte.js';
   import SplitPane from '../components/SplitPane.svelte';
   import StatusIcon from '../components/StatusIcon.svelte';
   import DiffView from '../components/DiffView.svelte';
@@ -24,6 +24,8 @@
   import Empty from '../components/Empty.svelte';
   import ErrorBox from '../components/ErrorBox.svelte';
   import NewPullRequest from '../components/NewPullRequest.svelte';
+  import ReviewUpdates from '../components/ReviewUpdates.svelte';
+  import Reviewers from '../components/Reviewers.svelte';
   import { modal } from '../lib/ui.svelte.js';
 
   let { params } = $props();
@@ -69,6 +71,7 @@
   let reviewerSuggestions = $state.raw(null);
   let reviewerError = $state(null);
   let reviewersLoading = $state(false);
+  let reviewedRevision = $state(null);
 
   const target = $derived(number != null ? { number } : null);
   const word = $derived(list?.forge?.type === 'gitlab' ? 'merge request' : 'pull request');
@@ -254,6 +257,12 @@
       }
       const previousKey = progressKey;
       progressKey = reviewProgressKey(app.repo, r, cmp.mergeBase);
+      try {
+        reviewedRevision = localStorage.getItem(reviewedRevisionKey(r));
+      } catch (err) {
+        reviewedRevision = null;
+        toast(`Could not load reviewed revision: ${err.message}`, 'error');
+      }
       if (progressKey !== previousKey) {
         reviewed = [];
         if (progressKey) {
@@ -277,6 +286,36 @@
       }
     }
     loading = false;
+  }
+
+  function reviewedRevisionKey(r) {
+    return `review-revision:${JSON.stringify([app.repo, r.forge.apiUrl, r.forge.repo, String(r.pr.number)])}`;
+  }
+
+  function rememberRevision() {
+    if (!progressKey) return;
+    try {
+      localStorage.setItem(reviewedRevisionKey(data), data.pr.sha);
+      reviewedRevision = data.pr.sha;
+      toast('Reviewed revision saved in this browser', 'success');
+    } catch (err) {
+      toast(`Could not save reviewed revision: ${err.message}`, 'error');
+    }
+  }
+
+  function showUpdates() {
+    if (!reviewedRevision || !progressKey) return;
+    modal({ title: 'Changes since reviewed revision', wide: true, component: ReviewUpdates,
+      props: { oldSha: reviewedRevision, newSha: data.pr.sha }, actions: [{ label: 'Close', primary: true }] });
+  }
+
+  async function showCheckLog(check) {
+    try {
+      const log = await api('prCheckLog', { number, sha: data.pr.sha, source: check.source });
+      outputDialog(`Log: ${check.name}`, log.text);
+    } catch (err) {
+      toast(`Could not load log: ${err.message}`, 'error');
+    }
   }
 
   async function refreshStatus(n = number) {
@@ -703,6 +742,9 @@
         <span class="badge badge-sm {unresolved ? 'badge-warning' : 'badge-success'} badge-soft whitespace-nowrap">{unresolved} unresolved</span>
         {#if drafts.length}<button class="btn btn-sm" disabled={submittingDrafts} onclick={() => { showGeneral(); }}>{drafts.length} drafts</button>{/if}
         <button class="btn btn-sm" onclick={composeComment}>Comment</button>
+        <button class="btn btn-sm" onclick={() => modal({ title: 'Reviewers', component: Reviewers, props: { number, sha: data.pr.sha }, actions: [{ label: 'Close', primary: true }] })}>Reviewers</button>
+        <button class="btn btn-sm" disabled={!progressKey || !reviewedRevision} title="Compare with the revision you saved as reviewed" onclick={showUpdates}>Since review</button>
+        <button class="btn btn-sm" disabled={!progressKey} title="Save this exact PR head as reviewed on this device" onclick={rememberRevision}>Remember reviewed</button>
         <button class="btn btn-sm" data-pr-approve onclick={approve}>Approve</button>
         <button class="btn btn-sm" data-pr-request-changes disabled={data.pr.state !== 'open'} onclick={requestChanges}>Request changes</button>
         <button class="btn btn-sm btn-primary" data-pr-merge onclick={merge}>Complete</button>
@@ -921,6 +963,7 @@
                       <div>
                         {#if /^https?:\/\//i.test(check.url || '')}<a class="link" href={check.url} target="_blank" rel="noopener">{check.name} ↗</a>{:else}{check.name}{/if}
                         — {check.status || 'unknown'}{check.required === true ? ' (required)' : check.required === false ? ' (optional)' : ''}
+                        {#if check.source}<button class="btn btn-xs" onclick={() => showCheckLog(check)}>View log</button>{/if}
                         {#each check.details || [] as detail}<div class="text-error text-xs">{detail}</div>{/each}
                       </div>
                     {:else}<span class="opacity-60">No checks reported.</span>{/each}

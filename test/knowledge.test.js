@@ -6,6 +6,23 @@ import path from 'node:path';
 import { git } from '../src/git.js';
 import { codeKnowledge, codeKnowledgeHistory, reviewKnowledge } from '../src/knowledge.js';
 import { linkAliases, isInactive, groupContributors, knowledgeEntries, knowledgeFolders, layoutKnowledgeMap } from '../web/src/lib/knowledge.js';
+import { repoMethods } from '../src/repo.js';
+
+test('shared knowledge handovers persist and reject stale edits', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gitstuff-handoff-'));
+  try {
+    const empty = await repoMethods.knowledgeHandoffs(dir);
+    assert.deepEqual(empty.items, []);
+    const item = { id: 'one', area: 'src', from: 'Alice', to: 'Bob', notes: 'Walk through tests', status: 'planned' };
+    const saved = await repoMethods.saveKnowledgeHandoffs(dir, { items: [item], revision: empty.revision });
+    assert.deepEqual((await repoMethods.knowledgeHandoffs(dir)).items, [item]);
+    await assert.rejects(repoMethods.saveKnowledgeHandoffs(dir, { items: [], revision: null }), /changed on disk/);
+    await assert.rejects(repoMethods.saveKnowledgeHandoffs(dir, { items: [{ ...item, status: 'invalid' }], revision: saved.revision }), /Invalid/);
+    assert.deepEqual((await repoMethods.knowledgeHandoffs(dir)).items, [item]);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
 
 test('knowledge counts blamed lines and historical commits, excluding binary files', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gitstuff-knowledge-'));

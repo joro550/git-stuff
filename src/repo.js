@@ -10,6 +10,7 @@ import { predictMethods } from './predict.js';
 import { moduleMethods, lfsPointer } from './modules.js';
 import { bisectMethods } from './bisect.js';
 import { undoMethods, undoPeek } from './undo.js';
+import { handoffMethods } from './handoffs.js';
 import {
   FS, LOG_FORMAT, parseLog, parseStatus, parseBranches, BRANCH_FIELDS,
   parseWorktrees, parseBlame, parseNameStatusZ, parseNumstatZ, parseLsTree, parseRemotes,
@@ -251,6 +252,23 @@ export const repoMethods = {
     return parseStatus(await gitOut(cwd, ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all']));
   },
 
+  async repoHealth(cwd) {
+    const [version, name, email, status, lfs] = await Promise.all([
+      git(cwd, ['--version'], { allowFail: true }),
+      git(cwd, ['config', '--get', 'user.name'], { allowFail: true }),
+      git(cwd, ['config', '--get', 'user.email'], { allowFail: true }),
+      git(cwd, ['status', '--porcelain'], { allowFail: true }),
+      git(cwd, ['lfs', 'version'], { allowFail: true }),
+    ]);
+    return { checks: [
+      { name: 'Git', ok: version.code === 0, detail: (version.stdout || version.stderr).trim() },
+      { name: 'Repository', ok: status.code === 0, detail: status.code === 0 ? 'Git can read this working tree' : status.stderr.trim() },
+      { name: 'Commit name', ok: name.code === 0 && !!name.stdout.trim(), detail: name.stdout.trim() || name.stderr.trim() || 'Not configured' },
+      { name: 'Commit email', ok: email.code === 0 && !!email.stdout.trim(), detail: email.stdout.trim() || email.stderr.trim() || 'Not configured' },
+      { name: 'Git LFS (optional)', ok: lfs.code === 0, detail: (lfs.stdout || lfs.stderr).trim() },
+    ] };
+  },
+
   // ----- working tree ------------------------------------------------------
 
   async diffFile(cwd, p) {
@@ -318,6 +336,7 @@ export const repoMethods = {
     const args = ['apply', '--whitespace=nowarn', '--recount'];
     if (bool(p.cached)) args.push('--cached');
     if (bool(p.reverse)) args.push('--reverse');
+    if (bool(p.check)) args.push('--check');
     args.push('-');
     await git(cwd, args, { input: p.patch });
     return true;
@@ -637,8 +656,43 @@ export const repoMethods = {
 
   async conflictVersions(cwd, p) {
     const file = p.path;
+    if (!file) throw new Error('Missing path');
     const [base, ours, theirs] = await Promise.all([1, 2, 3].map((n) => showBlob(cwd, `:${n}`, file)));
     return { base: blobResult(base), ours: blobResult(ours), theirs: blobResult(theirs) };
+  },
+
+  async conflictSides(cwd) {
+    const gitDir = (await gitOut(cwd, ['rev-parse', '--absolute-git-dir'])).trim();
+    const state = await repoState(gitDir);
+    const branch = await currentBranch(cwd);
+    const ref = state.op === 'merge' ? 'MERGE_HEAD' : state.op === 'rebase' ? 'REBASE_HEAD'
+      : state.op === 'cherry-pick' ? 'CHERRY_PICK_HEAD' : state.op === 'revert' ? 'REVERT_HEAD' : null;
+    const named = ref ? await git(cwd, ['name-rev', '--name-only', '--no-undefined', ref], { allowFail: true }) : null;
+    return {
+      op: state.op,
+      ours: { title: 'Ours', sub: branch || 'HEAD' },
+      theirs: { title: 'Theirs', sub: named?.code === 0 ? named.stdout.trim() : ref || '' },
+    };
+  },
+
+  async saveFile(cwd, p) {
+    if (!p.path || typeof p.content !== 'string') throw new Error('A path and file content are required');
+    const root = await fsp.realpath(cwd);
+    const full = path.resolve(cwd, p.path);
+    const relative = path.relative(root, full);
+    if (!relative || relative.startsWith('..' + path.sep) || relative === '..' || path.isAbsolute(relative)) throw new Error('Path is outside the repository');
+    const st = await fsp.lstat(full);
+    if (!st.isFile() || st.isSymbolicLink()) throw new Error('Only regular conflicted files can be saved');
+    const real = await fsp.realpath(full);
+    const realRelative = path.relative(root, real);
+    if (realRelative.startsWith('..' + path.sep) || realRelative === '..' || path.isAbsolute(realRelative)) throw new Error('Path is outside the repository');
+    const unmerged = await git(cwd, ['ls-files', '-u', '-z', '--', `:(literal)${p.path}`]);
+    if (!unmerged.stdout) throw new Error('File is no longer conflicted; reload before saving');
+    const current = await fsp.readFile(full, 'utf8');
+    if (p.expected != null && current !== p.expected) throw new Error('File changed since it was opened; reload before saving');
+    await fsp.writeFile(full, p.content, 'utf8');
+    if (bool(p.markResolved)) await git(cwd, ['add', '--', `:(literal)${p.path}`]);
+    return true;
   },
 
   async reset(cwd, p) {
@@ -761,10 +815,11 @@ export const repoMethods = {
     ]);
     const mergeBase = mbRes.code === 0 ? mbRes.stdout.trim() : null;
     let files = [];
-    if (mergeBase) {
+    if (mergeBase || bool(p.direct)) {
+      const diffBase = bool(p.direct) ? base : mergeBase;
       const [ns, num] = await Promise.all([
-        gitOut(cwd, ['diff', '-z', '--name-status', '-M', mergeBase, head]),
-        gitOut(cwd, ['diff', '-z', '--numstat', '-M', mergeBase, head]),
+        gitOut(cwd, ['diff', '-z', '--name-status', '-M', diffBase, head]),
+        gitOut(cwd, ['diff', '-z', '--numstat', '-M', diffBase, head]),
       ]);
       const stats = parseNumstatZ(num);
       files = parseNameStatusZ(ns).map((f) => ({ ...f, ...(stats[f.path] || {}) }));
@@ -792,6 +847,7 @@ export const repoMethods = {
   ...moduleMethods,
   ...bisectMethods,
   ...undoMethods,
+  ...handoffMethods,
   codeKnowledge,
   codeKnowledgeHistory,
   reviewKnowledge,
@@ -1088,8 +1144,8 @@ export const repoMethods = {
     return true;
   },
 
-  async pruneWorktrees(cwd) {
-    const r = await git(cwd, ['worktree', 'prune', '-v']);
+  async pruneWorktrees(cwd, p = {}) {
+    const r = await git(cwd, ['worktree', 'prune', '-v', ...(bool(p.dryRun) ? ['--dry-run'] : [])]);
     return { output: (r.stdout + r.stderr).trim() };
   },
 

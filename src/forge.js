@@ -155,7 +155,7 @@ export function networkFailure(err) {
   return { codes: all, hint };
 }
 
-async function request(f, method, pathOrUrl, body) {
+async function request(f, method, pathOrUrl, body, { text: asText = false } = {}) {
   if (!f.token) throw new Error(`No access token for ${f.host}. Add one under Settings → Code hosting.`);
   const url = /^https?:\/\//.test(pathOrUrl) ? pathOrUrl : f.apiUrl + pathOrUrl;
   const headers = { 'User-Agent': 'gitstuff', 'Content-Type': 'application/json', Accept: 'application/json' };
@@ -177,6 +177,26 @@ async function request(f, method, pathOrUrl, body) {
   // Azure DevOps answers a bad/expired token with a sign-in page instead of an error status.
   if (f.type === 'azure' && (res.status === 203 || /text\/html/.test(res.headers.get('content-type') || ''))) {
     throw new Error('Azure DevOps did not accept the access token (it returned a sign-in page). Check that the token is valid and has the Code (Read & write) scope.');
+  }
+  if (res.ok && asText) {
+    const reader = res.body?.getReader();
+    if (!reader) return '';
+    const decoder = new TextDecoder();
+    let result = '';
+    let size = 0;
+    const limit = 256 * 1024;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = limit - size;
+      result += decoder.decode(value.subarray(0, remaining), { stream: true });
+      size += value.length;
+      if (size > limit) {
+        await reader.cancel();
+        return result + '\n\n[Log truncated at 256 KiB]';
+      }
+    }
+    return result + decoder.decode();
   }
   const text = await res.text();
   let json = null;
@@ -496,6 +516,7 @@ Object.assign(providers.github, {
       ...(data['Check runs']?.check_runs || []).map((run) => ({
         name: run.name, status: run.status === 'completed' ? run.conclusion : run.status,
         url: run.html_url || run.details_url || null, required: required ? required.has(run.name) : null,
+        details: [run.output?.title, run.output?.summary, run.output?.text].filter(Boolean),
       })),
       ...(data['Commit statuses']?.statuses || []).map((status) => ({
         name: status.context, status: status.state, url: status.target_url || null,
@@ -562,7 +583,8 @@ Object.assign(providers.gitlab, {
       const pipelineProject = mr.head_pipeline.project_id || f.repo;
       try {
         const jobs = await request(f, 'GET', `/projects/${enc(pipelineProject)}/pipelines/${mr.head_pipeline.id}/jobs?per_page=100`);
-        checks.push(...jobs.map((j) => ({ name: j.name, status: j.status, url: j.web_url || null, required: j.allow_failure == null ? null : !j.allow_failure })));
+        checks.push(...jobs.map((j) => ({ name: j.name, status: j.status, url: j.web_url || null, required: j.allow_failure == null ? null : !j.allow_failure,
+          ...(Number.isSafeInteger(j.id) ? { source: { type: 'gitlab', project: String(pipelineProject), job: j.id } } : {}) })));
       } catch (err) {
         warnings.push(`Pipeline jobs: ${err.message}`);
       }
@@ -661,6 +683,7 @@ Object.assign(providers.azure, {
           name: `${id}: ${record.name}`, status: record.result || record.state,
           url: `${f.apiUrl}/${enc(f.project)}/_build/results?buildId=${id}&view=logs`,
           required: null, details: (record.issues || []).filter((issue) => issue.type === 'error').map((issue) => issue.message).filter(Boolean),
+          ...(Number.isSafeInteger(record.log?.id) ? { source: { type: 'azure', build: id, log: record.log.id } } : {}),
         });
       }
     }
@@ -980,6 +1003,130 @@ export const forgeMethods = {
     const { f, pr } = await prFor(cwd, p);
     if (!pr.sha) throw new Error('The pull request head commit is unavailable');
     return { ...(await providers[f.type].status(f, pr)), sha: pr.sha, state: pr.state };
+  },
+
+  async prCheckLog(cwd, p) {
+    const { f, pr } = await prFor(cwd, p);
+    if (!pr.sha || pr.sha !== p.sha) throw new Error('The pull request changed. Reload before opening logs.');
+    const status = await providers[f.type].status(f, pr);
+    const source = status.checks.find((check) => check.source && JSON.stringify(check.source) === JSON.stringify(p.source))?.source;
+    if (!source) throw new Error('The requested job log is no longer available for this pull request');
+    const url = source.type === 'gitlab'
+      ? `/projects/${enc(source.project)}/jobs/${source.job}/trace`
+      : `/${enc(f.project)}/_apis/build/builds/${source.build}/logs/${source.log}?api-version=7.1`;
+    return { text: await request(f, 'GET', url, undefined, { text: true }) };
+  },
+
+  async releaseNotes(cwd, p) {
+    const f = await connectedForge(cwd);
+    const from = safeRef(p.from, 'previous revision');
+    const to = safeRef(p.to, 'target revision');
+    const [fromSha, toSha] = await Promise.all([refSha(cwd, from), refSha(cwd, to)]);
+    if (!fromSha || !toSha) throw new Error('Both release revisions must exist locally');
+    const range = await git(cwd, ['merge-base', '--is-ancestor', fromSha, toSha], { allowFail: true });
+    if (range.code !== 0) throw new Error('The previous revision must be an ancestor of the target revision');
+    let rows;
+    let truncated;
+    if (f.type === 'github') {
+      const prs = await request(f, 'GET', `/repos/${f.repo}/pulls?state=closed&per_page=100&sort=updated&direction=desc`);
+      rows = prs.filter((pr) => pr.merged_at).map((pr) => ({ sha: pr.merge_commit_sha, title: pr.title, ref: `#${pr.number}`, url: pr.html_url }));
+      truncated = prs.length >= 100;
+    } else if (f.type === 'gitlab') {
+      const prs = await request(f, 'GET', `${project(f)}/merge_requests?state=merged&per_page=100&order_by=updated_at`);
+      rows = prs.map((pr) => ({ sha: pr.merge_commit_sha || pr.squash_commit_sha, title: pr.title, ref: `!${pr.iid}`, url: pr.web_url }));
+      truncated = prs.length >= 100;
+    } else {
+      const result = await request(f, 'GET', az(f, '/pullRequests?searchCriteria.status=completed&$top=200'));
+      const prs = result?.value || [];
+      rows = prs.map((pr) => ({ sha: pr.lastMergeCommit?.commitId, title: pr.title, ref: `!${pr.pullRequestId}`, url: `${f.webUrl}/pullrequest/${pr.pullRequestId}` }));
+      truncated = prs.length >= 200;
+    }
+    const included = [];
+    const warnings = [];
+    if (truncated) warnings.push('Only the first page of merged requests was checked; notes may be incomplete.');
+    for (let i = 0; i < rows.length; i += 4) {
+      const batch = await Promise.all(rows.slice(i, i + 4).map(async (row) => {
+        if (!/^[a-f0-9]{40,64}$/i.test(row.sha || '')) return { row, missing: true };
+        const [inTarget, inPrevious] = await Promise.all([
+          git(cwd, ['merge-base', '--is-ancestor', row.sha, toSha], { allowFail: true }),
+          git(cwd, ['merge-base', '--is-ancestor', row.sha, fromSha], { allowFail: true }),
+        ]);
+        if (inTarget.code > 1 || inPrevious.code > 1) return { row, missing: true };
+        return { row, included: inTarget.code === 0 && inPrevious.code === 1 };
+      }));
+      for (const result of batch) {
+        if (result.included) included.push(result.row);
+        if (result.missing) warnings.push(`${result.row.ref}: merge commit unavailable locally or from the provider.`);
+      }
+    }
+    const notes = included.map((pr) => `- ${pr.title.replace(/[\r\n]+/g, ' ')} (${pr.ref})${pr.url ? ` ${pr.url}` : ''}`).join('\n');
+    return { type: f.type, fromSha, toSha, notes, warnings, count: included.length };
+  },
+
+  async publishRelease(cwd, p) {
+    const f = await connectedForge(cwd);
+    const tag = typeof p.tag === 'string' ? p.tag.trim() : '';
+    const title = typeof p.title === 'string' ? p.title.trim() : '';
+    const notes = typeof p.notes === 'string' ? p.notes : '';
+    if (!tag || !title || !/^[a-f0-9]{40,64}$/i.test(p.sha || '')) throw new Error('A tag, title and exact target commit are required');
+    if (f.type === 'azure' && p.sha.length !== 40) throw new Error('Azure DevOps requires a SHA-1 target commit');
+    const valid = await git(cwd, ['check-ref-format', `refs/tags/${tag}`], { allowFail: true });
+    if (valid.code !== 0) throw new Error('Invalid tag name');
+    if (await refSha(cwd, p.sha) !== p.sha.toLowerCase()) throw new Error('The target commit is unavailable locally');
+    const remote = await git(cwd, ['ls-remote', '--exit-code', '--tags', f.remote, `refs/tags/${tag}`], { allowFail: true, timeout: 120000, env: { GIT_TERMINAL_PROMPT: '0' } });
+    if (remote.code === 0) throw new Error('That tag already exists on the remote');
+    if (remote.code !== 2) throw new Error(`Could not check the remote tag: ${remote.stderr.trim()}`);
+    if (f.type !== 'azure') {
+      await git(cwd, ['push', f.remote, `${p.sha}:refs/tags/${tag}`], { timeout: 120000, env: { GIT_TERMINAL_PROMPT: '0' } });
+      try {
+        const release = f.type === 'github'
+          ? await request(f, 'POST', `/repos/${f.repo}/releases`, { tag_name: tag, target_commitish: p.sha, name: title, body: notes })
+          : await request(f, 'POST', `${project(f)}/releases`, { tag_name: tag, ref: p.sha, name: title, description: notes });
+        return { type: f.type, url: f.type === 'github' ? release?.html_url || null : release?._links?.self || null };
+      } catch (err) {
+        throw new Error(`Tag ${tag} was pushed, but publishing the release failed: ${err.message}`);
+      }
+    }
+    const result = await request(f, 'POST', az(f, '/refs'), [{ name: `refs/tags/${tag}`, oldObjectId: '0000000000000000000000000000000000000000', newObjectId: p.sha }]);
+    const update = result?.value?.[0];
+    if (!update?.success) throw new Error(`Azure DevOps did not create the tag: ${update?.customMessage || update?.updateStatus || 'unknown error'}`);
+    return { type: f.type, url: null };
+  },
+
+  async prReviewers(cwd, p) {
+    const { f, pr } = await prFor(cwd, p);
+    if (f.type === 'github') {
+      const r = await request(f, 'GET', `/repos/${f.repo}/pulls/${pr.number}/requested_reviewers`);
+      return { reviewers: (r?.users || []).map((u) => ({ id: u.login, name: u.login })), type: f.type };
+    }
+    if (f.type === 'gitlab') {
+      const mr = await request(f, 'GET', `${project(f)}/merge_requests/${pr.number}`);
+      return { reviewers: (mr?.reviewers || []).map((u) => ({ id: String(u.id), name: u.username || u.name })), type: f.type };
+    }
+    const r = await request(f, 'GET', az(f, `/pullRequests/${pr.number}/reviewers`));
+    return { reviewers: (r?.value || []).map((u) => ({ id: u.id, name: u.displayName || u.uniqueName || u.id })), type: f.type };
+  },
+
+  async prSetReviewer(cwd, p) {
+    const id = typeof p.id === 'string' ? p.id.trim() : '';
+    if (!id || id.length > 200 || !['add', 'remove'].includes(p.action)) throw new Error('Invalid reviewer or action');
+    const { f, pr } = await prFor(cwd, p);
+    if (pr.state !== 'open' && pr.state !== 'draft') throw new Error('Only open pull requests can be updated');
+    if (!pr.sha || pr.sha !== p.sha) throw new Error('The pull request changed. Reload before updating reviewers.');
+    if (f.type === 'github') {
+      if (!/^[a-zA-Z0-9-]+$/.test(id)) throw new Error('Enter a GitHub username');
+      await request(f, p.action === 'add' ? 'POST' : 'DELETE', `/repos/${f.repo}/pulls/${pr.number}/requested_reviewers`, { reviewers: [id] });
+    } else if (f.type === 'gitlab') {
+      if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) throw new Error('Enter a numeric GitLab user ID');
+      const mr = await request(f, 'GET', `${project(f)}/merge_requests/${pr.number}`);
+      const ids = (mr.reviewers || []).map((u) => u.id).filter((n) => n !== Number(id));
+      if (p.action === 'add') ids.push(Number(id));
+      await request(f, 'PUT', `${project(f)}/merge_requests/${pr.number}`, { reviewer_ids: ids });
+    } else {
+      if (!/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(id)) throw new Error('Enter an Azure DevOps identity ID');
+      await request(f, p.action === 'add' ? 'PUT' : 'DELETE', az(f, `/pullRequests/${pr.number}/reviewers/${enc(id)}`), p.action === 'add' ? { id } : undefined);
+    }
+    return true;
   },
 
   async prInbox(cwd) {

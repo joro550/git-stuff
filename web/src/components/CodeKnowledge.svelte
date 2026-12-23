@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import { api } from '../lib/api.js';
   import { app } from '../lib/state.svelte.js';
-  import { formDialog, toast } from '../lib/ui.svelte.js';
+  import { formDialog, confirmDialog, toast } from '../lib/ui.svelte.js';
   import { knowledgeKeys, loadKnowledgePreferences, aliasGroup, isInactive, linkAliases, groupContributors, knowledgeEntries, knowledgeFolders, layoutKnowledgeMap } from '../lib/knowledge.js';
   import Spinner from './Spinner.svelte';
   import ErrorBox from './ErrorBox.svelte';
@@ -19,6 +19,9 @@
   let historyLoading = $state(false);
   let historyError = $state(null);
   let includeAll = $state(false);
+  let handoffs = $state.raw(null);
+  let handoffError = $state(null);
+  let savingHandoffs = $state(false);
   const keys = knowledgeKeys(app.repo);
   const totalLines = $derived((result?.contributors || []).reduce((n, p) => n + p.lines, 0));
   const unknown = $derived((result?.contributors || []).reduce((n, p) => n + (isInactive(p.id, inactive, aliases) ? p.lines : 0), 0));
@@ -64,7 +67,52 @@
       storageError = `Could not load contributor settings: ${err.message}`;
     }
     load();
+    loadHandoffs();
   });
+
+  async function loadHandoffs() {
+    try {
+      handoffs = await api('knowledgeHandoffs');
+      handoffError = null;
+    } catch (err) {
+      handoffError = err.message;
+    }
+  }
+
+  async function saveHandoffs(items) {
+    if (!handoffs || savingHandoffs) return;
+    savingHandoffs = true;
+    try {
+      handoffs = await api('saveKnowledgeHandoffs', { items, revision: handoffs.revision });
+      handoffError = null;
+      toast('Handover plan saved in the working tree; commit it to share', 'success');
+    } catch (err) {
+      handoffError = err.message;
+    } finally {
+      savingHandoffs = false;
+    }
+  }
+
+  async function editHandoff(item = null, area = mapScope || '.') {
+    const values = await formDialog(item ? 'Edit knowledge handover' : 'Plan knowledge handover', [
+      { name: 'area', label: 'File or folder', value: item?.area || area },
+      { name: 'from', label: 'From', value: item?.from || '' },
+      { name: 'to', label: 'To', value: item?.to || '' },
+      { name: 'notes', label: 'Handover notes', type: 'textarea', value: item?.notes || '' },
+      { name: 'status', label: 'Status', type: 'select', value: item?.status || 'planned', options: [
+        { value: 'planned', label: 'Planned' }, { value: 'in-progress', label: 'In progress' }, { value: 'done', label: 'Done' },
+      ] },
+    ], { confirmLabel: 'Save plan', validate: (v) => v.area.trim() ? null : 'Enter a file or folder' });
+    if (!values) return;
+    const next = { id: item?.id || crypto.randomUUID(), ...values, area: values.area.trim() };
+    await saveHandoffs(item ? handoffs.items.map((entry) => entry.id === item.id ? next : entry) : [...handoffs.items, next]);
+  }
+
+  async function removeHandoff(item) {
+    if (await confirmDialog('Remove handover plan?', `Remove the plan for ${item.area}?`, { danger: true, confirmLabel: 'Remove' })) {
+      await saveHandoffs(handoffs.items.filter((entry) => entry.id !== item.id));
+    }
+  }
 
   function setInactive(id, checked) {
     if (storageError) return;
@@ -178,6 +226,28 @@
         </div>
       </details>
     {/if}
+
+    <details class="collapse collapse-arrow bg-base-200">
+      <summary class="collapse-title font-semibold">Knowledge handover plans</summary>
+      <div class="collapse-content flex flex-col gap-2 text-sm">
+        <p>Plans are saved in .gitstuff/knowledge-handoffs.json in the working tree. Commit the file to share them; contributor activity settings remain local.</p>
+        {#if handoffError}<ErrorBox message={handoffError} /><button class="btn btn-xs" onclick={loadHandoffs}>Reload plans</button>{/if}
+        {#if handoffs}
+          <div><button class="btn btn-sm" disabled={savingHandoffs} onclick={() => editHandoff()}>+ Plan handover</button></div>
+          {#each handoffs.items as item (item.id)}
+            <div class="border rounded-box p-2">
+              <div class="flex flex-wrap gap-2 items-center">
+                <b>{item.area}</b><span>{item.from || 'Unassigned'} → {item.to || 'Unassigned'}</span><span class="badge badge-sm">{item.status}</span>
+                <div class="flex-1"></div>
+                <button class="btn btn-xs" disabled={savingHandoffs} onclick={() => editHandoff(item)}>Edit</button>
+                <button class="btn btn-xs" disabled={savingHandoffs} onclick={() => removeHandoff(item)}>Remove</button>
+              </div>
+              {#if item.notes}<p class="whitespace-pre-wrap">{item.notes}</p>{/if}
+            </div>
+          {:else}<p class="opacity-60">No handovers planned yet.</p>{/each}
+        {/if}
+      </div>
+    </details>
 
     <details class="collapse collapse-arrow bg-base-200">
       <summary class="collapse-title font-semibold">Historical knowledge</summary>
