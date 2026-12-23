@@ -91,18 +91,38 @@ select **Analyze symbol**. The results panel stays visible while scrolling and c
 The app starts a language server in the selected repository; only
 analyze repositories you trust. TypeScript and Python servers are installed with npm dependencies.
 C# support is experimental and additionally requires `csharp-ls` on PATH and a .NET SDK compatible
-with that server and the project. Results are
+with that server and the project. After you trust a repository, opening a supported file automatically
+loads its outline, diagnostics and inline reference counts (up to 40 methods or functions). Counts
+can include imports and other non-call references. Hover over code for type and documentation
+information, search workspace symbols, or select a method and choose **Symbol history** or
+**Call graph**. Symbol history follows a Git line range, can miss moves or renames and requires the
+displayed file to match its committed revision. Call graphs show direct calls only.
+
+Angular component TypeScript and HTML template analysis uses the project's installed compatible
+`@angular/language-server`, `@angular/language-service` and `typescript` packages. Angular template
+support depends on the server's capabilities; for example, some versions do not provide an outline,
+inline counts or a call hierarchy. If Angular tooling is missing, component reference counts are
+marked incomplete and rename is blocked rather than silently omitting template edits. Results are
 the server's reported references, including imports and other non-call references, not a complete
 call graph. Dynamic calls, files outside the server's project, and other unresolved uses can be
 missed. Locations outside the repository are omitted; large results are capped. Unsaved editor
 buffers are not analyzed. Historical revisions are pinned to a commit and analyzed in a temporary
-snapshot (up to 15,000 files and 128 MiB), without changing the working tree. Untracked dependencies,
-symlinks and submodules are unavailable and Git LFS files remain pointers in that snapshot, so results may be incomplete or the
+snapshot (up to 15,000 files and 128 MiB), without checking the revision out into the working tree. Untracked dependencies,
+symlinks and submodules are unavailable and Git LFS files remain pointers in that snapshot. For
+Angular, installed project `node_modules` directories are linked into the snapshot so the language
+server can use them; these dependencies may differ from the selected revision, and project tooling
+can access or modify them. Results may therefore be incomplete or the
 language server may be unable to initialize the project. Definition, implementation and call hierarchy
 availability depends on the language server. Change impact shows at most two levels of callers; the
 test view uses test-file naming conventions and direct references or callers, not coverage. Results
 and expansion are capped. **Show knowledge** uses blame at the selected commit, or HEAD for working-tree
 analysis, and the browser's inactive/alias settings.
+
+In Review, **Impact** checks changed methods and functions at the exact PR head using a trusted
+language server. It examines at most 20 supported files and 10 changed symbols; removed-only code,
+unsupported files and failures are listed as limitations. Potential tests use naming and references,
+not coverage. When the exact PR commits are unavailable locally, the app offers to retry fetching
+after confirmation.
 
 Rename preview is available only in `WORKTREE` and lists the server's proposed edits before confirmation. It rejects edits outside the
 repository, file operations, symlinks, hard links and stale files. Changes are checked again before

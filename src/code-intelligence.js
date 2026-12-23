@@ -16,11 +16,13 @@ const MAX_EXPANSIONS = 20;
 const TIMEOUT = 60000;
 const MAX_SNAPSHOT_FILES = 15000;
 const MAX_SNAPSHOT_BYTES = 128 * 1024 * 1024;
-const OPERATIONS = new Set(['references', 'definition', 'implementation', 'callers', 'callees', 'impact', 'tests', 'rename']);
+const OPERATIONS = new Set(['references', 'definition', 'implementation', 'callers', 'callees', 'impact', 'tests', 'rename', 'inspect', 'outline', 'hover', 'workspace', 'graph']);
+const POSITIONLESS = new Set(['inspect', 'outline', 'workspace', 'angular-counts']);
+const MAX_INLINE_SYMBOLS = 40;
 const renamePreviews = new Map();
 const LANGUAGES = {
   '.ts': 'typescript', '.tsx': 'typescriptreact', '.js': 'javascript', '.jsx': 'javascriptreact',
-  '.py': 'python', '.cs': 'csharp',
+  '.py': 'python', '.cs': 'csharp', '.html': 'angular-template',
 };
 
 function isWithin(root, file) {
@@ -28,12 +30,27 @@ function isWithin(root, file) {
   return rel && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
-function serverFor(language) {
+function serverFor(language, file, root, toolingRoot) {
   if (language === 'csharp') return { command: 'csharp-ls', args: ['server', '--stdio'] };
+  if (language === 'angular-template') {
+    const projectFile = path.resolve(toolingRoot, path.relative(root, file));
+    const projectRequire = createRequire(projectFile);
+    let server;
+    try {
+      server = projectRequire.resolve('@angular/language-server/bin/ngserver');
+      projectRequire.resolve('@angular/language-service/package.json');
+      projectRequire.resolve('typescript/package.json');
+    } catch (err) {
+      if (err.code !== 'MODULE_NOT_FOUND' && err.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw err;
+      throw new Error('Angular template analysis requires the project to install compatible @angular/language-server, @angular/language-service and typescript packages');
+    }
+    const probes = [path.dirname(projectFile), toolingRoot].join(',');
+    return { command: process.execPath, args: [server, '--stdio', '--ngProbeLocations', probes, '--tsProbeLocations', probes] };
+  }
   const pkg = language === 'python' ? 'pyright' : 'typescript-language-server';
   const entry = language === 'python' ? 'langserver.index.js' : 'lib/cli.mjs';
-  const root = path.dirname(require.resolve(`${pkg}/package.json`));
-  return { command: process.execPath, args: [path.join(root, entry), '--stdio'] };
+  const packageRoot = path.dirname(require.resolve(`${pkg}/package.json`));
+  return { command: process.execPath, args: [path.join(packageRoot, entry), '--stdio'] };
 }
 
 async function locations(result, root) {
@@ -83,6 +100,90 @@ async function locations(result, root) {
   }
   const references = [...unique.values()].sort((a, b) => a.path.localeCompare(b.path) || a.line - b.line || a.column - b.column);
   return { references, outside, truncated };
+}
+
+function documentSymbols(items, uri) {
+  if (items == null) return { symbols: [], truncated: false };
+  if (!Array.isArray(items)) throw new Error('Language server returned invalid document symbols');
+  const symbols = [];
+  let truncated = false;
+  const walk = (list, parent = '') => {
+    for (const item of list) {
+      if (symbols.length >= 500) { truncated = true; return; }
+      const range = item.selectionRange || item.location?.range;
+      const whole = item.range || item.location?.range;
+      if (typeof item.name !== 'string' || !Number.isInteger(item.kind) || !range?.start || !whole?.end
+        || !Number.isInteger(range.start.line) || !Number.isInteger(range.start.character)
+        || !Number.isInteger(whole.end.line) || !Number.isInteger(whole.end.character)
+        || range.start.line < 0 || range.start.character < 0 || whole.end.line < range.start.line) {
+        throw new Error('Language server returned an invalid document symbol');
+      }
+      if (item.location?.uri && item.location.uri !== uri) continue;
+      symbols.push({
+        name: item.name, kind: item.kind, container: item.containerName || parent,
+        line: range.start.line + 1, column: range.start.character + 1,
+        endLine: whole.end.line + 1, endColumn: whole.end.character + 1,
+      });
+      if (Array.isArray(item.children)) walk(item.children, item.name);
+    }
+  };
+  walk(items);
+  return { symbols, truncated };
+}
+
+function hoverText(value) {
+  if (value == null) return '';
+  if (Array.isArray(value)) return value.map(hoverText).filter(Boolean).join('\n\n');
+  if (typeof value === 'string') return value.slice(0, 20000);
+  if (typeof value.value === 'string') return value.value.slice(0, 20000);
+  throw new Error('Language server returned invalid hover information');
+}
+
+async function linkAngularDependencies(snapshot, sourceRoot, relativeFile) {
+  let dir = path.dirname(path.resolve(sourceRoot, relativeFile));
+  let linked = false;
+  while (dir === sourceRoot || isWithin(sourceRoot, dir)) {
+    const source = path.join(dir, 'node_modules');
+    let stat;
+    try { stat = await fs.stat(source); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    if (stat?.isDirectory()) {
+      const target = path.join(snapshot, path.relative(sourceRoot, dir), 'node_modules');
+      try {
+        await fs.lstat(target);
+      } catch (err) {
+        if (err.code !== 'ENOENT') throw err;
+        await fs.mkdir(path.dirname(target), { recursive: true });
+        await fs.symlink(source, target, process.platform === 'win32' ? 'junction' : 'dir');
+        linked = true;
+      }
+    }
+    if (dir === sourceRoot) break;
+    dir = path.dirname(dir);
+  }
+  return linked;
+}
+
+async function isAngularProject(root, file) {
+  let dir = path.dirname(file);
+  while (dir === root || isWithin(root, dir)) {
+    try {
+      if ((await fs.stat(path.join(dir, 'angular.json'))).isFile()) return true;
+    } catch (err) {
+      if (err.code !== 'ENOENT') throw err;
+    }
+    try {
+      const pkg = JSON.parse(await fs.readFile(path.join(dir, 'package.json'), 'utf8'));
+      if (pkg.dependencies?.['@angular/core'] || pkg.devDependencies?.['@angular/core']) return true;
+    } catch (err) {
+      if (err.code !== 'ENOENT') {
+        if (!(err instanceof SyntaxError)) throw err;
+        console.warn(`Cannot inspect Angular project metadata in ${dir}: ${err.message}`);
+      }
+    }
+    if (dir === root) break;
+    dir = path.dirname(dir);
+  }
+  return false;
 }
 
 function likelyTest(file) {
@@ -281,8 +382,9 @@ export async function symbolReferences(cwd, p) {
   if (operation === 'rename' && (typeof p.newName !== 'string' || !p.newName || p.newName.length > 200 || /\s|\0/.test(p.newName))) throw new Error('Enter a valid new symbol name');
   if (typeof p.path !== 'string' || !p.path || path.isAbsolute(p.path) || p.path.includes('\0')) throw new Error('Invalid file path');
   if (!isWithin(path.resolve(cwd), path.resolve(cwd, p.path))) throw new Error('File must be inside the repository');
-  if (!Number.isInteger(p.line) || p.line < 1 || !Number.isInteger(p.column) || p.column < 1) throw new Error('Invalid symbol position');
-  if (!LANGUAGES[path.extname(p.path).toLowerCase()]) throw new Error('References are supported for C#, TypeScript, JavaScript and Python files');
+  if (!POSITIONLESS.has(operation) && (!Number.isInteger(p.line) || p.line < 1 || !Number.isInteger(p.column) || p.column < 1)) throw new Error('Invalid symbol position');
+  if (operation === 'workspace' && (typeof p.query !== 'string' || !p.query.trim() || p.query.length > 200)) throw new Error('Enter a workspace symbol search');
+  if (!LANGUAGES[path.extname(p.path).toLowerCase()]) throw new Error('Analysis supports C#, TypeScript, JavaScript, Python and Angular HTML templates');
   if (!p.rev || p.rev === 'WORKTREE') return analyzeSymbol(cwd, p);
   if (operation === 'rename') throw new Error('Rename is only available in the working tree; historical revisions are read-only');
   const ref = safeRef(p.rev, 'revision');
@@ -327,30 +429,39 @@ export async function symbolReferences(cwd, p) {
       offset += entry.size;
       if (objects.stdout[offset++] !== 10) throw new Error('Could not read a complete revision file');
     }
-    const result = await analyzeSymbol(snapshot, p);
-    const notice = `Analyzed revision ${revision.slice(0, 12)} in an isolated snapshot. Untracked dependencies are unavailable${omitted ? '; symlinks and submodules were omitted' : ''}.`;
+    const toolingRoot = await fs.realpath(cwd);
+    const snapshotFile = path.resolve(snapshot, p.path);
+    const isAngular = LANGUAGES[path.extname(p.path).toLowerCase()] === 'angular-template'
+      || (/\.[cm]?tsx?$/i.test(p.path) && await isAngularProject(snapshot, snapshotFile));
+    const linked = isAngular
+      && await linkAngularDependencies(snapshot, toolingRoot, p.path);
+    const result = await analyzeSymbol(snapshot, p, toolingRoot);
+    const dependencies = linked ? 'Angular analysis uses currently installed project dependencies, which may differ from this revision' : 'Untracked dependencies are unavailable';
+    const notice = `Analyzed revision ${revision.slice(0, 12)} in an isolated snapshot. ${dependencies}${omitted ? '; symlinks and submodules were omitted' : ''}.`;
     return { ...result, revision, scope: [notice, result.scope].filter(Boolean).join(' ') };
   } finally {
     await fs.rm(snapshot, { recursive: true, force: true });
   }
 }
 
-async function analyzeSymbol(cwd, p) {
+async function analyzeSymbol(cwd, p, toolingRoot = cwd, forceAngular = false) {
   const operation = p.operation || 'references';
   const root = await fs.realpath(cwd);
   const input = path.resolve(root, p.path);
   if (!isWithin(root, input)) throw new Error('File must be inside the repository');
   const file = await fs.realpath(input);
   if (!isWithin(root, file)) throw new Error('File must be inside the repository');
-  const language = LANGUAGES[path.extname(file).toLowerCase()];
-  if (!language) throw new Error('References are supported for C#, TypeScript, JavaScript and Python files');
+  const fileLanguage = LANGUAGES[path.extname(file).toLowerCase()];
+  const language = forceAngular ? 'angular-template' : fileLanguage;
+  if (!language) throw new Error('Analysis supports C#, TypeScript, JavaScript, Python and Angular HTML templates');
   const stat = await fs.stat(file);
   if (!stat.isFile() || stat.size > MAX_FILE) throw new Error('File is not a regular file or is too large');
   const text = await fs.readFile(file, 'utf8');
   if (typeof p.content !== 'string' || p.content !== text) throw new Error('File changed since it was displayed; reopen it and try again');
   const lines = text.split('\n');
-  if (p.line > lines.length || p.column > lines[p.line - 1].replace(/\r$/, '').length + 1) throw new Error('Symbol position is outside the file');
-  const spec = serverFor(language);
+  if (!POSITIONLESS.has(operation) && (p.line > lines.length || p.column > lines[p.line - 1].replace(/\r$/, '').length + 1)) throw new Error('Symbol position is outside the file');
+  const spec = serverFor(language, file, root, toolingRoot);
+  const angularProject = !forceAngular && fileLanguage === 'typescript' && await isAngularProject(root, file);
   const child = spawn(spec.command, spec.args, { cwd: root, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', (data) => { stderr = (stderr + data.toString()).slice(-4000); });
@@ -362,10 +473,16 @@ async function analyzeSymbol(cwd, p) {
   });
   const connection = rpc.createMessageConnection(new rpc.StreamMessageReader(child.stdout), new rpc.StreamMessageWriter(child.stdin));
   let diagnosticsReady;
-  const diagnostics = new Promise((resolve) => { diagnosticsReady = resolve; });
+  let diagnosticsTimer;
+  const diagnostics = new Promise((resolve) => {
+    diagnosticsReady = (items) => {
+      clearTimeout(diagnosticsTimer);
+      diagnosticsTimer = setTimeout(() => resolve(items), 600);
+    };
+  });
   connection.onNotification('textDocument/publishDiagnostics', (params) => {
     try {
-      if (path.relative(file, fileURLToPath(params.uri)) === '') diagnosticsReady();
+      if (path.relative(file, fileURLToPath(params.uri)) === '') diagnosticsReady(params.diagnostics);
     } catch (err) {
       console.warn(`Invalid language server diagnostic URI: ${err.message}`);
     }
@@ -389,18 +506,19 @@ async function analyzeSymbol(cwd, p) {
     return await Promise.race([failure, (async () => {
       const init = await connection.sendRequest('initialize', {
         processId: process.pid, rootUri: pathToFileURL(root).href,
-        capabilities: { general: { positionEncodings: ['utf-16'] }, workspace: { configuration: true }, window: { workDoneProgress: true }, textDocument: { callHierarchy: { dynamicRegistration: false } } },
+        capabilities: { general: { positionEncodings: ['utf-16'] }, workspace: { configuration: true }, window: { workDoneProgress: true }, textDocument: { documentSymbol: { hierarchicalDocumentSymbolSupport: true }, publishDiagnostics: { relatedInformation: true }, callHierarchy: { dynamicRegistration: false } } },
         workspaceFolders: [{ uri: pathToFileURL(root).href, name: path.basename(root) }],
       });
       if (init?.capabilities?.positionEncoding && init.capabilities.positionEncoding !== 'utf-16') throw new Error('Language server does not support UTF-16 positions');
       const capability = operation === 'rename' ? 'renameProvider' : operation === 'definition' ? 'definitionProvider' : operation === 'implementation' ? 'implementationProvider'
-        : ['callers', 'callees', 'impact', 'tests'].includes(operation) ? 'callHierarchyProvider' : 'referencesProvider';
-      if (!init?.capabilities?.[capability]) throw new Error(`Language server does not support ${operation}`);
+        : operation === 'outline' ? 'documentSymbolProvider' : operation === 'inspect' ? null : operation === 'workspace' ? 'workspaceSymbolProvider' : operation === 'hover' ? 'hoverProvider'
+        : ['callers', 'callees', 'impact', 'tests', 'graph'].includes(operation) ? 'callHierarchyProvider' : 'referencesProvider';
+      if (capability && !init?.capabilities?.[capability]) throw new Error(`Language server does not support ${operation}`);
       await connection.sendNotification('initialized', {});
       initialized = true;
-      await connection.sendNotification('textDocument/didOpen', { textDocument: { uri, languageId: language, version: 1, text } });
+      await connection.sendNotification('textDocument/didOpen', { textDocument: { uri, languageId: language === 'angular-template' ? (fileLanguage === 'angular-template' ? 'html' : fileLanguage) : language, version: 1, text } });
       if (language === 'python') await diagnostics;
-      else if (language !== 'csharp') {
+      else if (language !== 'csharp' && language !== 'angular-template') {
         const info = await connection.sendRequest('workspace/executeCommand', {
           command: 'typescript.tsserverRequest', arguments: ['projectInfo', { file: uri, needFileNameList: true }],
         });
@@ -410,9 +528,77 @@ async function analyzeSymbol(cwd, p) {
           if (operation === 'rename') throw new Error('Rename requires a TypeScript or JavaScript project configuration so references are not limited to an inferred file');
         }
       }
-      const position = { line: p.line - 1, character: p.column - 1 };
+      const position = POSITIONLESS.has(operation) ? null : { line: p.line - 1, character: p.column - 1 };
       let result;
-      if (operation === 'rename') {
+      if (operation === 'angular-counts') {
+        const counts = [];
+        for (const item of p.positions) {
+          const raw = await connection.sendRequest('textDocument/references', { textDocument: { uri }, position: { line: item.line - 1, character: item.column - 1 }, context: { includeDeclaration: false } });
+          counts.push(await locations(raw, root));
+        }
+        result = { counts };
+      } else if (operation === 'outline') {
+        result = documentSymbols(await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri } }), uri);
+      } else if (operation === 'inspect') {
+        const outlineAvailable = !!init.capabilities.documentSymbolProvider;
+        const countsAvailable = !!init.capabilities.referencesProvider && outlineAvailable;
+        const outline = outlineAvailable ? documentSymbols(await connection.sendRequest('textDocument/documentSymbol', { textDocument: { uri } }), uri) : { symbols: [], truncated: false };
+        const candidates = outline.symbols.filter((item) => item.kind === 6 || item.kind === 12);
+        const counts = [];
+        const locationsBySymbol = [];
+        for (const item of (countsAvailable ? candidates : []).slice(0, MAX_INLINE_SYMBOLS)) {
+          const raw = await connection.sendRequest('textDocument/references', { textDocument: { uri }, position: { line: item.line - 1, character: item.column - 1 }, context: { includeDeclaration: false } });
+          const found = await locations(raw, root);
+          locationsBySymbol.push(found.references);
+          counts.push({ ...item, count: found.references.length, truncated: found.truncated, outside: found.outside });
+        }
+        if (angularProject && counts.length) {
+          try {
+            const extra = await analyzeSymbol(root, { ...p, operation: 'angular-counts', positions: counts }, toolingRoot, true);
+            counts.forEach((item, index) => {
+              const found = extra.counts[index];
+              const unique = new Set(locationsBySymbol[index].map((loc) => JSON.stringify(loc)));
+              for (const loc of found.references) {
+                if (loc.path === p.path.replace(/\\/g, '/') && loc.line === item.line && loc.column === item.column) continue;
+                unique.add(JSON.stringify(loc));
+              }
+              item.count = unique.size;
+              item.outside += found.outside;
+              item.truncated ||= found.truncated;
+            });
+          } catch (err) {
+            scope = [scope, `Angular template references unavailable: ${err.message}`].filter(Boolean).join(' ');
+            counts.forEach((item) => { item.truncated = true; });
+          }
+        }
+        const received = await waitFor(diagnostics, 10000);
+        if (!Array.isArray(received)) throw new Error('Language server did not provide diagnostics for this file');
+        const problems = received.slice(0, 500).map((item) => {
+          if (typeof item.message !== 'string' || !Number.isInteger(item.range?.start?.line) || !Number.isInteger(item.range?.start?.character)) throw new Error('Language server returned invalid diagnostics');
+          return { line: item.range.start.line + 1, column: item.range.start.character + 1, severity: item.severity || 1, message: item.message.slice(0, 5000) };
+        });
+        result = { ...outline, outlineAvailable, countsAvailable, counts, countsTruncated: candidates.length > MAX_INLINE_SYMBOLS, diagnostics: problems, diagnosticsTruncated: received.length > 500 };
+      } else if (operation === 'workspace') {
+        const raw = await connection.sendRequest('workspace/symbol', { query: p.query.trim() });
+        if (raw != null && !Array.isArray(raw)) throw new Error('Language server returned invalid workspace symbols');
+        const symbols = [];
+        let omitted = 0;
+        for (const item of (raw || []).slice(0, 500)) {
+          if (typeof item.name !== 'string' || !item.location?.uri || !item.location?.range) { omitted++; continue; }
+          const located = await locations([{ uri: item.location.uri, range: item.location.range }], root);
+          if (!located.references.length) { omitted++; continue; }
+          symbols.push({ ...located.references[0], name: item.name, kind: item.kind, container: item.containerName || '' });
+        }
+        result = { symbols, omitted, truncated: (raw || []).length > 500 };
+      } else if (operation === 'hover') {
+        const hover = await connection.sendRequest('textDocument/hover', { textDocument: { uri }, position });
+        result = { text: hoverText(hover?.contents) };
+      } else if (operation === 'graph') {
+        const callers = await hierarchy(connection, uri, position, root, 'callers');
+        const callees = await hierarchy(connection, uri, position, root, 'callees');
+        result = { callers: callers.references, callees: callees.references, outside: callers.outside + callees.outside, truncated: callers.truncated || callees.truncated };
+      } else if (operation === 'rename') {
+        if (angularProject) return analyzeSymbol(root, p, toolingRoot, true);
         const edit = await connection.sendRequest('textDocument/rename', { textDocument: { uri }, position, newName: p.newName });
         if (await fs.readFile(file, 'utf8') !== text) throw new Error('File changed during analysis; reopen it and try again');
         return { ...(await renamePreview(root, edit, uri)), language, scope, operation };
@@ -434,12 +620,30 @@ async function analyzeSymbol(cwd, p) {
           textDocument: { uri }, position, ...(operation === 'references' ? { context: { includeDeclaration: false } } : {}),
         });
         result = await locations(raw == null ? null : Array.isArray(raw) ? raw : [raw], root);
+        if (angularProject && operation === 'references') {
+          try {
+            const extra = await analyzeSymbol(root, p, toolingRoot, true);
+            const unique = new Map(result.references.map((loc) => [JSON.stringify(loc), loc]));
+            for (const loc of extra.references) unique.set(JSON.stringify(loc), loc);
+            result = { references: [...unique.values()], outside: result.outside + extra.outside, truncated: result.truncated || extra.truncated };
+          } catch (err) {
+            scope = [scope, `Angular template references unavailable: ${err.message}`].filter(Boolean).join(' ');
+            result.truncated = true;
+          }
+        }
+        if (operation === 'references' && init.capabilities.definitionProvider) {
+          const definitions = await connection.sendRequest('textDocument/definition', { textDocument: { uri }, position });
+          const declared = await locations(definitions == null ? null : Array.isArray(definitions) ? definitions : [definitions], root);
+          const keys = new Set(declared.references.map((loc) => JSON.stringify(loc)));
+          result.references = result.references.filter((loc) => !keys.has(JSON.stringify(loc)));
+        }
       }
       if (await fs.readFile(file, 'utf8') !== text) throw new Error('File changed during analysis; reopen it and try again');
       return { ...result, language, scope, operation };
     })()]);
   } finally {
     clearTimeout(timer);
+    clearTimeout(diagnosticsTimer);
     if (initialized && child.exitCode === null) {
       try {
         await waitFor(connection.sendRequest('shutdown'), 2000);

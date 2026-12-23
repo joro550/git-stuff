@@ -7,6 +7,7 @@
   import { esc, relTime, fmtDate, fmtBytes } from '../lib/format.js';
   import { refNames } from '../lib/actions.js';
   import { highlightCode, highlightLines } from '../lib/syntax.js';
+  import { isCodeTrusted, trustCode } from '../lib/code-trust.js';
   import { loadKnowledgePreferences, groupContributors } from '../lib/knowledge.js';
   import SplitPane from '../components/SplitPane.svelte';
   import Toggle from '../components/Toggle.svelte';
@@ -36,13 +37,25 @@
   let references = $state.raw(null);
   let referencesError = $state(null);
   let referencesLoading = $state(false);
-  let trustedForReferences = false;
+  let trustedForReferences = isCodeTrusted(app.repo);
   let referencesRequest = 0;
   let operation = $state('references');
   let owners = $state.raw(null);
   let ownersError = $state(null);
   let ownersLoading = $state(false);
   let renameApplying = $state(false);
+  let inspection = $state.raw(null);
+  let inspectionError = $state(null);
+  let inspectionLoading = $state(false);
+  let inspectionRequest = 0;
+  let trustDeclined = false;
+  let trustPromise = null;
+  let workspaceQuery = $state('');
+  let contentRoot = $state();
+  let hover = $state.raw(null);
+  let hoverRequest = 0;
+  let hoverPending = false;
+  let hoverCache = new Map();
   const operationLabels = { references: 'references', definition: 'definitions', implementation: 'implementations', callers: 'callers', callees: 'callees', impact: 'affected callers', tests: 'potential test references' };
 
   function initialExpanded(p) {
@@ -108,6 +121,13 @@
   function clearAnalysis() {
     symbol = null;
     dismissAnalysis();
+    inspectionRequest++;
+    inspection = null;
+    inspectionError = null;
+    inspectionLoading = false;
+    hoverRequest++;
+    hover = null;
+    hoverCache = new Map();
   }
 
   function dismissAnalysis() {
@@ -142,7 +162,10 @@
         else if (r.binary) view = { message: `Binary file (${r.size} bytes)` };
         else if (r.tooLarge) view = { message: `File too large to display (${r.size} bytes)` };
         else if (r.missing) view = { message: 'File does not exist at this revision' };
-        else view = { content: r.content };
+        else {
+          view = { content: r.content };
+          if (supportedFile(f)) inspectFile(f, r.content, resolvedRev);
+        }
       }
     } catch (err) {
       if (my === req) {
@@ -150,6 +173,129 @@
         view = { error: err.message };
       }
     }
+  }
+
+  function supportedFile(file) {
+    return /\.(?:[cm]?[jt]sx?|py|cs)$/i.test(file)
+      || /\.component\.html$/i.test(file)
+      || /\.html$/i.test(file) && (files || []).some((name) => /(^|\/)angular\.json$/i.test(name));
+  }
+
+  async function ensureTrust(automatic = false) {
+    if (trustedForReferences) return true;
+    if (automatic && trustDeclined) return false;
+    if (!trustPromise) {
+      const repo = app.repo;
+      trustPromise = confirmDialog('Analyze this repository?', 'Language servers read project files and may run project tooling. Historical Angular analysis links your installed dependencies into the snapshot, where tooling can access or modify them. Only continue if you trust this repository.', { confirmLabel: 'Analyze' })
+        .then((trusted) => {
+          trustedForReferences = !!trusted && app.repo === repo;
+          if (trustedForReferences) trustCode(repo);
+          trustDeclined = !trustedForReferences;
+          return trustedForReferences;
+        })
+        .finally(() => { trustPromise = null; });
+    }
+    return trustPromise;
+  }
+
+  async function inspectFile(file, content, revision) {
+    const my = ++inspectionRequest;
+    inspectionLoading = true;
+    inspectionError = null;
+    try {
+      if (!(await ensureTrust(true))) return;
+      if (my !== inspectionRequest || selected !== file || resolvedRev !== revision || view?.content !== content) return;
+      const result = await api('symbolReferences', { path: file, rev: revision, content, operation: 'inspect' });
+      if (my === inspectionRequest) inspection = result;
+    } catch (err) {
+      if (my === inspectionRequest) inspectionError = err.message;
+    } finally {
+      if (my === inspectionRequest) inspectionLoading = false;
+    }
+  }
+
+  function goToLine(line) {
+    const rows = [...(contentRoot?.querySelectorAll('.content-table tr') || [])];
+    const row = rows.find((item) => Number(item.querySelector('td.ln')?.textContent) === line);
+    if (!row) return;
+    contentRoot.querySelector('.content-table tr.hl')?.classList.remove('hl');
+    row.classList.add('hl');
+    row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  async function showHover(point) {
+    const my = ++hoverRequest;
+    if (!point) { hover = null; return; }
+    if (!trustedForReferences || !selected || view?.content == null) return;
+    if (hoverPending) return;
+    const file = selected;
+    const revision = resolvedRev;
+    const content = view.content;
+    const key = `${point.line}:${point.column}`;
+    hover = { ...point, loading: true };
+    try {
+      let result = hoverCache.get(key);
+      if (!result) {
+        hoverPending = true;
+        result = await api('symbolReferences', { path: file, rev: revision, content, operation: 'hover', line: point.line, column: point.column });
+        if (selected === file && resolvedRev === revision && view?.content === content) hoverCache.set(key, result);
+      }
+      if (my === hoverRequest && selected === file && resolvedRev === revision) hover = result.text ? { ...point, text: result.text } : null;
+    } catch (err) {
+      if (my === hoverRequest) hover = { ...point, error: err.message };
+    } finally {
+      hoverPending = false;
+    }
+  }
+
+  async function searchWorkspace() {
+    const query = workspaceQuery.trim();
+    if (!query || !selected || view?.content == null || referencesLoading) return;
+    const file = selected;
+    const revision = resolvedRev;
+    const content = view.content;
+    if (!(await ensureTrust())) return;
+    if (selected !== file || resolvedRev !== revision || view?.content !== content) return;
+    const my = ++referencesRequest;
+    referencesLoading = true;
+    referencesError = null;
+    references = null;
+    try {
+      const result = await api('symbolReferences', { path: file, rev: revision, content, operation: 'workspace', query });
+      if (my === referencesRequest) references = { ...result, query };
+    } catch (err) {
+      if (my === referencesRequest) referencesError = err.message;
+    } finally {
+      if (my === referencesRequest) referencesLoading = false;
+    }
+  }
+
+  async function showHistory() {
+    if (!symbol || !inspection || referencesLoading) return;
+    const item = inspection.symbols.filter((s) => (s.kind === 6 || s.kind === 12) && s.line <= symbol.line && s.endLine >= symbol.line)
+      .sort((a, b) => (a.endLine - a.line) - (b.endLine - b.line))[0];
+    if (!item) { referencesError = 'Select a method or function with an outline to view its history.'; return; }
+    const my = ++referencesRequest;
+    const file = selected;
+    const revision = resolvedRev;
+    const content = view.content;
+    referencesLoading = true;
+    referencesError = null;
+    references = null;
+    try {
+      const result = await api('symbolHistory', { path: file, rev: revision, content, start: item.line, end: Math.max(item.line, item.endLine - (item.endColumn === 1 ? 1 : 0)) });
+      if (my === referencesRequest) references = { ...result, operation: 'history', symbol: item.name };
+    } catch (err) {
+      if (my === referencesRequest) referencesError = err.message;
+    } finally {
+      if (my === referencesRequest) referencesLoading = false;
+    }
+  }
+
+  function selectCount(item) {
+    symbol = { line: item.line, column: item.column, value: item.name };
+    operation = 'references';
+    findReferences();
   }
 
   async function findReferences() {
@@ -160,10 +306,7 @@
     const action = operation;
     const revision = resolvedRev;
     const selectedRev = rev;
-    if (!trustedForReferences) {
-      trustedForReferences = await confirmDialog('Analyze this repository?', 'Language servers read project files and may run project tooling or load project configuration. Only continue if you trust this repository.', { confirmLabel: 'Analyze' });
-      if (!trustedForReferences) return;
-    }
+    if (!(await ensureTrust())) return;
     let newName;
     if (action === 'rename') {
       const values = await formDialog('Preview symbol rename', [{ name: 'newName', label: 'New name', value: current.value }], {
@@ -351,7 +494,7 @@
   {/snippet}
   {#snippet b()}
     <div class="pane">
-      <div class="pane-toolbar">
+      <div class="pane-toolbar flex-wrap">
         {#if knowledgePath !== null}
           <b class="truncate">Knowledge: {knowledgePath || 'repository'}</b><span class="flex-1"></span>
           {#if selected}<button class="btn btn-xs" onclick={() => openFile(selected)}>Back to file</button>{/if}
@@ -368,10 +511,12 @@
               <option value="callers">Callers</option>
               <option value="callees">Callees</option>
               <option value="impact">Change impact</option>
+              <option value="graph">Call graph</option>
               <option value="tests">Relevant tests</option>
               {#if rev === 'WORKTREE'}<option value="rename">Rename preview</option>{/if}
             </select>
             <button class="btn btn-xs" disabled={!symbol || referencesLoading} title="Select a symbol in the file first" onclick={findReferences}>{referencesLoading ? 'Analyzing…' : 'Analyze symbol'}</button>
+            <button class="btn btn-xs" disabled={!symbol || !inspection || referencesLoading} title="Track the selected method or function through Git history" onclick={showHistory}>Symbol history</button>
             <button class="btn btn-xs" disabled={referencesLoading || !/\.(ts|tsx)$/i.test(selected)} title="Compare explicit public TypeScript signatures against a revision" onclick={compareApi}>API changes</button>
           {/if}
           <button class="btn btn-xs" onclick={() => knowledgePath = selected}>Knowledge</button>
@@ -400,6 +545,26 @@
         {:else}
           {#if view.content != null}
             <div class="p-2 text-xs opacity-70">Select a symbol and choose an analysis. {rev === 'WORKTREE' ? 'Results use the working tree.' : 'Results use an isolated snapshot of this revision; rename is available only in the working tree.'} Results depend on the language server's project analysis.</div>
+            {#if inspectionLoading}<div class="px-2 text-xs opacity-70">Loading outline, reference counts and diagnostics…</div>{/if}
+            {#if inspectionError}<div class="p-2"><ErrorBox message={inspectionError} /></div>{/if}
+            {#if inspection}
+              <div class="p-2 border-b border-base-300 text-xs">
+                {#if inspection.scope}<p class="opacity-70">{inspection.scope}</p>{/if}
+                {#if !inspection.outlineAvailable}<p class="opacity-70">This language server does not provide an outline or inline reference counts.</p>
+                {:else if !inspection.countsAvailable}<p class="opacity-70">This language server does not provide inline reference counts.</p>{/if}
+                {#if inspection.countsTruncated}<p class="opacity-70">Inline counts are limited to the first 40 methods and functions.</p>{/if}
+                {#if inspection.outlineAvailable}<details><summary class="cursor-pointer">Outline ({inspection.symbols.length}{inspection.truncated ? '+' : ''})</summary>
+                  <ul class="max-h-48 overflow-auto">{#each inspection.symbols as item, i (i)}<li><button class="link text-left" onclick={() => goToLine(item.line)}>{item.container ? `${item.container}.` : ''}{item.name} — {item.line}:{item.column}</button></li>{:else}<li>No symbols reported.</li>{/each}</ul>
+                </details>{/if}
+                <details><summary class="cursor-pointer">Diagnostics ({inspection.diagnostics.length}{inspection.diagnosticsTruncated ? '+' : ''})</summary>
+                  <ul class="max-h-48 overflow-auto">{#each inspection.diagnostics as problem, i (i)}<li><button class="link text-left" onclick={() => goToLine(problem.line)}>{problem.severity === 1 ? 'Error' : problem.severity === 2 ? 'Warning' : 'Info'} {problem.line}:{problem.column}: {problem.message}</button></li>{:else}<li>No diagnostics reported.</li>{/each}</ul>
+                </details>
+                <form class="flex gap-1 mt-1" onsubmit={(e) => { e.preventDefault(); searchWorkspace(); }}>
+                  <input class="input input-xs" aria-label="Workspace symbol search" placeholder="Search symbols…" bind:value={workspaceQuery} />
+                  <button class="btn btn-xs" disabled={!workspaceQuery.trim() || referencesLoading}>Search workspace</button>
+                </form>
+              </div>
+            {/if}
             {#if referencesLoading || referencesError || references}
             <section class="sticky top-0 z-[2] bg-base-100 border-b border-base-300 shadow-sm max-h-[45vh] overflow-auto" aria-label="Code analysis results">
               <div class="sticky top-0 z-[1] flex items-center gap-2 px-2 py-1 bg-base-200 border-b border-base-300">
@@ -416,6 +581,23 @@
                   <p class="text-xs opacity-70">TypeScript syntax comparison for this file only. Inferred types, inherited members, re-exports and external consumers are not analyzed.</p>
                   {#if references.reexports}<p>Re-exports were detected and are not compared.</p>{/if}
                   <ul>{#each references.changes as change (`${change.kind}:${change.name}`)}<li>{change.kind}: {change.name}</li>{:else}<li>No explicit signature changes found.</li>{/each}</ul>
+                {:else if references.operation === 'workspace'}
+                  <b>Workspace symbols: {references.query}</b>
+                  {#if references.scope}<p class="text-xs opacity-70">{references.scope}</p>{/if}
+                  {#if references.truncated || references.omitted}<p class="text-xs opacity-70">Results may be incomplete; {references.omitted} locations omitted.</p>{/if}
+                  <ul>{#each references.symbols as result, i (i)}<li><button class="link text-left" onclick={() => navigate('files', { rev: references.revision || 'WORKTREE', path: result.path, line: result.line })}>{result.container ? `${result.container}.` : ''}{result.name} — {result.path}:{result.line}:{result.column}</button></li>{:else}<li>No symbols found.</li>{/each}</ul>
+                {:else if references.operation === 'history'}
+                  <b>History of {references.symbol}</b>
+                  <p class="text-xs opacity-70">Git tracks the selected line range; moves and renames may be incomplete.{references.truncated ? ' Showing the first 50 commits.' : ''}</p>
+                  <ul>{#each references.commits as commit (commit.sha)}<li><button class="link text-left" onclick={() => navigate('history', { sha: commit.sha })}>{commit.sha.slice(0, 8)} {commit.subject} — {commit.author} ({relTime(commit.date)})</button></li>{:else}<li>No history found.</li>{/each}</ul>
+                {:else if references.operation === 'graph'}
+                  <b>Call graph: {references.symbol}</b>
+                  <p class="text-xs opacity-70">Direct callers and callees reported by the language server.{references.truncated ? ' Results are capped.' : ''} {references.scope || ''}</p>
+                  <div class="flex items-start gap-2 my-2 text-xs">
+                    <div class="flex flex-col gap-1"><b>Callers</b>{#each references.callers as item, i (i)}<button class="btn btn-xs" onclick={() => navigate('files', { rev: references.revision || 'WORKTREE', path: item.path, line: item.line })}>{item.name}</button>{:else}<span>None reported</span>{/each}</div>
+                    <span>→</span><b class="border rounded p-1">{references.symbol}</b><span>→</span>
+                    <div class="flex flex-col gap-1"><b>Callees</b>{#each references.callees as item, i (i)}<button class="btn btn-xs" onclick={() => navigate('files', { rev: references.revision || 'WORKTREE', path: item.path, line: item.line })}>{item.name}</button>{:else}<span>None reported</span>{/each}</div>
+                  </div>
                 {:else if references.operation === 'rename'}
                   <b>Rename preview: {references.symbol}</b>
                   {#if references.scope}<p>{references.scope}</p>{/if}
@@ -449,7 +631,10 @@
             </section>
             {/if}
           {/if}
-          <ContentView text={view.content} path={selected} {highlight} onSelect={(value) => symbol = value} />
+          <div bind:this={contentRoot}><ContentView text={view.content} path={selected} {highlight} counts={inspection?.counts || []} onCount={selectCount} onHover={showHover} onSelect={(value) => symbol = value} /></div>
+          {#if hover}
+            <div class="fixed z-50 pointer-events-none max-w-lg max-h-60 overflow-auto rounded-box border border-base-300 bg-base-100 shadow-lg p-2 text-xs whitespace-pre-wrap" style:left="{Math.max(0, Math.min(hover.x + 12, window.innerWidth - 360))}px" style:top="{Math.max(0, Math.min(hover.y + 16, window.innerHeight - 200))}px" role="status">{hover.loading ? 'Loading type information…' : hover.error || hover.text}</div>
+          {/if}
         {/if}
       </div>
     </div>

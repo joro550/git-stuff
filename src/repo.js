@@ -13,6 +13,7 @@ import { undoMethods, undoPeek } from './undo.js';
 import { handoffMethods } from './handoffs.js';
 import { reviewTemplateMethods } from './review-templates.js';
 import { symbolReferences, applySymbolRename } from './code-intelligence.js';
+import { symbolHistory } from './symbol-history.js';
 import { apiChanges } from './api-changes.js';
 import {
   FS, LOG_FORMAT, parseLog, parseStatus, parseBranches, BRANCH_FIELDS,
@@ -853,6 +854,7 @@ export const repoMethods = {
   ...handoffMethods,
   ...reviewTemplateMethods,
   symbolReferences,
+  symbolHistory,
   applySymbolRename,
   apiChanges,
   codeKnowledge,

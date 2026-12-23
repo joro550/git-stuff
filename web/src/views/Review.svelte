@@ -26,6 +26,7 @@
   import NewPullRequest from '../components/NewPullRequest.svelte';
   import ReviewUpdates from '../components/ReviewUpdates.svelte';
   import Reviewers from '../components/Reviewers.svelte';
+  import ReviewImpact from '../components/ReviewImpact.svelte';
   import { modal } from '../lib/ui.svelte.js';
 
   let { params } = $props();
@@ -79,6 +80,23 @@
   const target = $derived(number != null ? { number } : null);
   const word = $derived(list?.forge?.type === 'gitlab' ? 'merge request' : 'pull request');
   const words = $derived(list?.forge?.type === 'gitlab' ? 'merge requests' : 'pull requests');
+
+  async function showImpact() {
+    if (!data?.pr.sha || !data.pr.baseSha) return toast('The PR head or base commit is unavailable.', 'error');
+    const selected = number;
+    if (!data.headMatches || data.diffHeadSha !== data.pr.sha || !data.baseMatches) {
+      if (!(await confirmDialog('Fetch PR revisions?', 'The exact PR commits are not available locally. Retry loading the PR, which may fetch its branches from the configured remote?', { confirmLabel: 'Fetch and retry' }))) return;
+      await load();
+      if (number !== selected) return;
+      if (!data?.headMatches || data.diffHeadSha !== data.pr.sha || !data?.baseMatches) return toast('The exact PR commits are still unavailable; fetch them and reload the PR.', 'error');
+    }
+    const head = data.pr.sha;
+    const base = data.pr.baseSha;
+    const currentMergeBase = mergeBase;
+    if (!(await confirmDialog('Analyze PR impact?', 'Language servers may run project tooling. Angular snapshots link installed dependencies, which that tooling can access or modify. Only analyze repositories you trust.', { confirmLabel: 'Analyze' }))) return;
+    if (number !== selected || data?.pr.sha !== head || data?.pr.baseSha !== base || mergeBase !== currentMergeBase || !data?.headMatches || !data?.baseMatches) return toast('The PR changed; reload and analyze it again.', 'error');
+    modal({ title: 'PR impact', component: ReviewImpact, props: { files, head, base: currentMergeBase }, actions: [{ label: 'Close', primary: true }] });
+  }
 
   async function loadList() {
     try {
@@ -786,6 +804,7 @@
         {#if drafts.length}<button class="btn btn-sm" disabled={submittingDrafts} onclick={() => { showGeneral(); }}>{drafts.length} drafts</button>{/if}
         <button class="btn btn-sm" onclick={composeComment}>Comment</button>
         <button class="btn btn-sm" onclick={() => modal({ title: 'Reviewers', component: Reviewers, props: { number, sha: data.pr.sha }, actions: [{ label: 'Close', primary: true }] })}>Reviewers</button>
+        <button class="btn btn-sm" onclick={showImpact}>Impact</button>
         <button class="btn btn-sm" disabled={!progressKey || !reviewedRevision} title="Compare with the revision you saved as reviewed" onclick={showUpdates}>Since review</button>
         <button class="btn btn-sm" disabled={!progressKey} title="Save this exact PR head as reviewed on this device" onclick={rememberRevision}>Remember reviewed</button>
         <button class="btn btn-sm" data-pr-approve onclick={approve}>Approve</button>
