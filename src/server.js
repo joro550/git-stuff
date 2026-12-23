@@ -8,10 +8,13 @@ import { repoMethods } from './repo.js';
 import { forgeMethods, forgeAppMethods } from './forge.js';
 import { git } from './git.js';
 import { notifyAppMethods, serveNotifications } from './notify.js';
+import { withUndo } from './undo.js';
+import { dashboardAppMethods } from './dashboard.js';
 
 Object.assign(repoMethods, forgeMethods);
 Object.assign(appMethods, forgeAppMethods);
 Object.assign(appMethods, notifyAppMethods);
+Object.assign(appMethods, dashboardAppMethods);
 
 const PUBLIC = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
 
@@ -82,24 +85,25 @@ export function createServer({ initialRepo = null } = {}) {
         const raw = await readBody(req);
         const params = raw ? JSON.parse(raw) : {};
         let data;
+        let undo;
         if (method === 'bootstrap') {
           data = { initialRepo, platform: process.platform, version: (await git(process.cwd(), ['--version'])).stdout.trim() };
         } else if (Object.hasOwn(appMethods, method)) {
           data = await appMethods[method](params);
         } else if (Object.hasOwn(repoMethods, method)) {
           const cwd = await resolveRepo(params.repo);
-          data = await repoMethods[method](cwd, params);
+          ({ data, undo } = await withUndo(cwd, method, params, () => repoMethods[method](cwd, params)));
         } else {
           return send(res, 404, JSON.stringify({ ok: false, error: `Unknown method ${method}` }));
         }
-        return send(res, 200, JSON.stringify({ ok: true, data: data ?? null }));
+        return send(res, 200, JSON.stringify({ ok: true, data: data ?? null, undo }));
       }
 
       return serveStatic(url, res);
     } catch (err) {
       const status = err.name === 'GitError' || err instanceof SyntaxError ? 400 : 500;
       if (status === 500 && err.name !== 'Error') console.error(err);
-      return send(res, status, JSON.stringify({ ok: false, error: err.message, args: err.args }));
+      return send(res, status, JSON.stringify({ ok: false, error: err.message, args: err.args, stale: err.stale }));
     }
   });
 

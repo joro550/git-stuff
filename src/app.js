@@ -3,20 +3,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { git, gitOut, safeRef } from './git.js';
-
-const STATE_FILE = path.join(os.homedir(), '.gitstuff.json');
-
-async function loadState() {
-  try {
-    return JSON.parse(await fsp.readFile(STATE_FILE, 'utf8'));
-  } catch {
-    return { recent: [], settings: {} };
-  }
-}
-
-async function saveState(state) {
-  await fsp.writeFile(STATE_FILE, JSON.stringify(state, null, 2));
-}
+import { loadStore as loadState, saveStore as saveState } from './store.js';
 
 const knownRepos = new Map();
 

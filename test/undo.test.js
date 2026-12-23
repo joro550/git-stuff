@@ -6,6 +6,7 @@ import path from 'node:path';
 import { git } from '../src/git.js';
 import { repoMethods as m } from '../src/repo.js';
 import { withUndo } from '../src/undo.js';
+import { createServer } from '../src/server.js';
 
 let dir;
 const g = async (...args) => (await git(dir, args)).stdout.trim();
@@ -28,6 +29,41 @@ beforeEach(async () => {
 });
 
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+test('activity and undo RPCs record, report and undo server operations', async () => {
+  const app = createServer({ initialRepo: dir });
+  const port = await app.listen(0);
+  const root = `http://127.0.0.1:${port}`;
+  try {
+    const html = await (await fetch(root)).text();
+    const token = html.match(/name="gitstuff-token" content="([^"]+)"/)?.[1];
+    assert.ok(token);
+    const call = async (method, params = {}) => (await fetch(`${root}/api/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-GitStuff-Token': token },
+      body: JSON.stringify({ repo: dir, ...params }),
+    })).json();
+
+    write('a.txt', 'edited\n');
+    const stage = await call('stage', { paths: ['a.txt'] });
+    assert.equal(stage.ok, true);
+    assert.equal(stage.undo.label, 'Stage a.txt');
+    const list = await call('undoList');
+    assert.equal(list.data.entries[0].id, stage.undo.id);
+    assert.equal((await call('overview')).data.undo.count, 1);
+    write('a.txt', 'changed after staging\n');
+    const stale = await call('undo', { id: stage.undo.id });
+    assert.equal(stale.ok, false);
+    assert.equal(stale.stale, true);
+    write('a.txt', 'edited\n');
+    assert.equal((await call('undo', { id: stage.undo.id })).ok, true);
+    assert.equal((await git(dir, ['status', '--porcelain', '--untracked-files=all'])).stdout, ' M a.txt\n');
+    assert.equal((await call('undoClear')).ok, true);
+    assert.deepEqual((await call('undoList')).data.entries, []);
+  } finally {
+    await new Promise((resolve) => app.server.close(resolve));
+  }
+});
 
 test('undo a commit: branch moves back and the changes are staged again', async () => {
   write('a.txt', 'two\n');

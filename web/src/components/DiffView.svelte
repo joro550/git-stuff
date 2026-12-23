@@ -12,7 +12,7 @@
     const o = opts;
     if (!el || d == null) return;
     untrack(() => {
-      ctl = renderDiff(el, d, o);
+      ctl = renderDiff(el, d, { ...o, onRender: (rendered) => { ctl = rendered; } });
     });
   });
 </script>

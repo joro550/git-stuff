@@ -942,16 +942,17 @@ export const forgeMethods = {
 
   /**
    * Review threads of a PR, plus what to diff locally. p: { number } or { branch }
-   * The PR's branch is compared with its target: your local branch when you have one checked out
-   * locally (so the comments line up with your code), otherwise the remote branch (fetched if needed).
+   * Prefer a local branch at the PR head, otherwise use the matching remote branch if available.
    */
   async prThreads(cwd, p) {
     const { f, pr } = await prFor(cwd, p);
     const [threads, locals] = await Promise.all([providers[f.type].threads(f, pr), localBranchesFor(cwd, f.remote)]);
     const local = pr.fork ? null : p.branch && p.number == null ? safeRef(p.branch, 'branch') : locals[pr.head] || null;
     const localSha = local ? await refSha(cwd, `refs/heads/${local}`) : null;
-    const remoteHead = pr.fork ? await ensureForgePull(cwd, f.remote, pr, f.type) : await ensureRemoteBranch(cwd, f.remote, pr.head, local ? null : pr.sha);
-    const diffHead = localSha ? local : remoteHead;
+    const remoteHead = pr.fork ? await ensureForgePull(cwd, f.remote, pr, f.type) : await ensureRemoteBranch(cwd, f.remote, pr.head, localSha === pr.sha ? null : pr.sha);
+    const remoteSha = remoteHead ? await refSha(cwd, remoteHead) : null;
+    const diffHead = localSha && (!pr.sha || localSha === pr.sha) ? local
+      : remoteSha && remoteSha === pr.sha ? remoteHead : localSha ? local : remoteHead;
     if (!diffHead) throw new Error(`Could not get the branch ${pr.head} from ${f.remote}. Fetch it and try again.`);
     if (f.type === 'gitlab' && !pr.baseSha) {
       const mr = await request(f, 'GET', `${project(f)}/merge_requests/${pr.number}`);

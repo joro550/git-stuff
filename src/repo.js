@@ -9,6 +9,7 @@ import { stackMethods, stackOverview, readStackConfig, setParent, reparentChildr
 import { predictMethods } from './predict.js';
 import { moduleMethods, lfsPointer } from './modules.js';
 import { bisectMethods } from './bisect.js';
+import { undoMethods, undoPeek } from './undo.js';
 import {
   FS, LOG_FORMAT, parseLog, parseStatus, parseBranches, BRANCH_FIELDS,
   parseWorktrees, parseBlame, parseNameStatusZ, parseNumstatZ, parseLsTree, parseRemotes,
@@ -224,7 +225,7 @@ export const repoMethods = {
     const [top, gitDir, commonDirRaw] = revs.split('\n');
     const commonDir = path.resolve(top, commonDirRaw);
     const status = parseStatus(statusOut);
-    const [state, stack] = await Promise.all([repoState(gitDir), stackOverview(cwd, status.branch.head)]);
+    const [state, stack, undo] = await Promise.all([repoState(gitDir), stackOverview(cwd, status.branch.head), undoPeek(cwd)]);
     let headSubject = null;
     if (status.branch.oid) {
       headSubject = await gitOut(cwd, ['log', '-1', '--format=%s', 'HEAD']).catch(() => null);
@@ -238,6 +239,7 @@ export const repoMethods = {
       status,
       state,
       stack,
+      undo,
       headSubject,
       stashCount: stashOut.stdout.split('\n').filter(Boolean).length,
       remotes: remotesOut.split('\n').filter(Boolean),
@@ -789,6 +791,7 @@ export const repoMethods = {
   ...predictMethods,
   ...moduleMethods,
   ...bisectMethods,
+  ...undoMethods,
   codeKnowledge,
   codeKnowledgeHistory,
   reviewKnowledge,

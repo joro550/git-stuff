@@ -215,7 +215,10 @@ export function renderDiff(container, text, opts = {}) {
   const total = files.reduce((s, f) => s + f.hunks.reduce((a, hk) => a + hk.lines.length, 0), 0);
   if (total > MAX_RENDER_LINES && !opts.force) {
     container.append(h('div', { class: 'empty-state' }, `Large diff (${total.toLocaleString()} lines).`,
-      h('button', { class: 'btn btn-sm mt-2', onclick: () => renderDiff(container, files, { ...opts, force: true }) }, 'Render anyway')));
+      h('button', { class: 'btn btn-sm mt-2', onclick: () => {
+        const rendered = renderDiff(container, files, { ...opts, force: true });
+        opts.onRender?.(rendered);
+      } }, 'Render anyway')));
     return { files };
   }
 

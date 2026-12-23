@@ -72,6 +72,33 @@ test('diff tables specify line-number columns before spanning hunk headers', () 
   }
 });
 
+test('rendering a large diff on demand exposes the new controller', () => {
+  const savedDocument = globalThis.document;
+  const savedNode = globalThis.Node;
+  class Element {
+    constructor() { this.children = []; this.listeners = {}; this.innerHTML = ''; }
+    append(...children) { this.children.push(...children); }
+    addEventListener(name, fn) { this.listeners[name] = fn; }
+  }
+  globalThis.Node = Element;
+  globalThis.document = { createElement: () => new Element(), createTextNode: (text) => text };
+  try {
+    const diff = 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1,25001 @@\n' + '+line\n'.repeat(25001);
+    for (const withCallback of [false, true]) {
+      const container = new Element();
+      let rendered;
+      const opts = withCallback ? { onRender: (ctl) => { rendered = ctl; } } : {};
+      assert.equal(renderDiff(container, diff, opts).root, undefined);
+      container.children[0].children[1].listeners.click();
+      if (withCallback) assert.ok(rendered.root);
+      else assert.ok(container.children.length > 1);
+    }
+  } finally {
+    globalThis.document = savedDocument;
+    globalThis.Node = savedNode;
+  }
+});
+
 test('stage selected lines only (forward patch)', async () => {
   write('a\nB\nc\nd\nE\nnew\n');
   const { diff } = await m.diffFile(dir, { path: 'f.txt', kind: 'unstaged', context: 10 });

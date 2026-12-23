@@ -56,6 +56,31 @@ test('bisect status is available through the authenticated API', async () => {
   }
 });
 
+test('dashboard API lists and removes recently opened repositories', async () => {
+  const app = createServer();
+  const port = await app.listen(0);
+  const root = `http://127.0.0.1:${port}`;
+  try {
+    const html = await (await fetch(root)).text();
+    const token = html.match(/name="gitstuff-token" content="([^"]+)"/)?.[1];
+    assert.ok(token);
+    const call = async (method, params = {}) => (await fetch(`${root}/api/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-GitStuff-Token': token },
+      body: JSON.stringify(params),
+    })).json();
+    assert.equal((await call('openRepo', { path: dir })).ok, true);
+    const dashboard = await call('dashboard');
+    assert.equal(dashboard.ok, true);
+    assert.equal(dashboard.data.repos[0].path, dir);
+    assert.equal(dashboard.data.repos[0].branch, 'main');
+    assert.equal((await call('removeRecent', { path: dir })).ok, true);
+    assert.deepEqual((await call('dashboard')).data.repos, []);
+  } finally {
+    await new Promise((resolve) => app.server.close(resolve));
+  }
+});
+
 test('manual bisect: good/bad marks converge on the first bad commit', async () => {
   assert.equal((await m.bisectStatus(dir)).active, false);
   await assert.rejects(m.bisectStart(dir, { bad: 'HEAD', good: [] }), /good commit/);

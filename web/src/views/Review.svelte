@@ -854,7 +854,7 @@
                 {reviewed.includes(active) ? 'Mark unreviewed' : 'Mark reviewed'}
               </button>
             </div>
-            <div class="px-3 py-1 text-xs opacity-60">{progressKey ? 'Click a line number to start a conversation.' : 'Line comments require the local diff to match the PR head.'}</div>
+            <div class="px-3 py-1 text-xs opacity-60">{progressKey ? 'Click a line number to start a conversation.' : 'Line comments require the displayed diff to match the PR head and target. Fetch the branches and reload the review.'}</div>
             {#if unplaced.length}
               <div class="p-2 flex flex-col gap-1 border-b border-base-300">
                 <div class="text-xs opacity-60">Comments on lines not shown in this diff (the code may have changed):</div>

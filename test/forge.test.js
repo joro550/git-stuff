@@ -336,6 +336,33 @@ test('review operations expose checks, preserve diff identity and reject stale a
   }
 });
 
+test('review uses the current remote PR head when the local branch is stale', async () => {
+  fake.prs = [];
+  const r = await makeRepo('github');
+  try {
+    await r.g('push', '-q', '-u', 'origin', 'b1');
+    await m.prCreate(r.dir, { branch: 'b1', base: 'main', title: 'Review me', push: false });
+    const pr = fake.prs[0];
+    pr.base.sha = await r.g('rev-parse', 'main');
+    pr.head.sha = await r.g('rev-parse', 'b2');
+    await r.g('push', '-q', 'origin', 'b2:refs/heads/b1');
+
+    const result = await m.prThreads(r.dir, { number: pr.number });
+    assert.equal(result.local, 'b1');
+    assert.equal(result.diffHead, 'origin/b1');
+    assert.equal(result.diffHeadSha, pr.head.sha);
+    assert.equal(result.headMatches, true);
+    assert.equal(result.baseMatches, true);
+
+    pr.head.sha = 'unavailable-head';
+    const unavailable = await m.prThreads(r.dir, { number: pr.number });
+    assert.equal(unavailable.diffHead, 'b1');
+    assert.equal(unavailable.headMatches, false);
+  } finally {
+    r.cleanup();
+  }
+});
+
 test('GitLab review requests and inline discussions use current diff refs', async () => {
   fake.prs = [];
   fake.calls = [];
