@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveNodeScript } from './project-tools.js';
 
 const sessions = new Map();
 const MAX_LOG = 128 * 1024;
@@ -90,14 +91,7 @@ async function getSession(cwd, id) {
 
 export async function startExecution(cwd, p) {
   if (typeof WebSocket !== 'function') throw new Error('Execution visualization requires a Node.js runtime with WebSocket support');
-  if (typeof p.path !== 'string' || path.isAbsolute(p.path) || !/\.(?:cjs|mjs|js)$/i.test(p.path) || p.path.includes('\0')) {
-    throw new Error('Choose a repository-relative JavaScript test file (.js, .mjs or .cjs)');
-  }
-  const root = await fs.realpath(cwd);
-  const candidate = path.resolve(root, p.path);
-  if (!inside(root, candidate)) throw new Error('Test file must be inside the repository');
-  const file = await fs.realpath(candidate);
-  if (!inside(root, file) || !(await fs.stat(file)).isFile()) throw new Error('Test file must be inside the repository');
+  const { root, file } = await resolveNodeScript(cwd, p.path);
   if ([...sessions.values()].filter((item) => item.state !== 'exited').length >= 5) throw new Error('Too many execution sessions are running; stop one first');
   const child = spawn(process.execPath, ['--inspect-brk=127.0.0.1:0', file], {
     cwd: root, env: { ...process.env, CI: 'true' }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],

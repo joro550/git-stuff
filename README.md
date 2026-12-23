@@ -183,6 +183,19 @@ The Files view also offers:
   reported. Dynamic access, other languages, generated code and incomplete scans can hide uses;
   matches may also be unrelated. Optional working-tree LCOV data shows hits on the declaration line
   only and may be stale. Candidates are not proof that code is safe to remove.
+- **Find duplicates** uses jscpd locally on the selected revision, comparing JavaScript and
+  TypeScript token sequences of at least 50 tokens across a span of five or more lines. Different
+  language formats are compared separately; matches need review before refactoring. The scan
+  prioritizes the selected file and its directory, then scans at most 100 files and 2 MiB from the
+  existing bounded project scan. Skipped files and the 200-match output limit are reported.
+- **Profile Node CPU** confirms and runs a working-tree `.js`, `.mjs` or `.cjs` file directly with
+  Node, with optional arguments parsed without a shell. It displays sampled self and inclusive
+  CPU time by function and a call tree, not wall-clock time; idle samples and child processes are
+  excluded. Runner-specific setup and TypeScript execution are not supported. Execution is not
+  sandboxed and may change files or access the network. A temporary CPU profile is deleted after
+  processing; script output and profiling information can contain sensitive data. Output is capped
+  at 1 MiB and execution times out after two minutes; leaving the view does not stop it, and
+  descendant processes may continue after timeout.
 - **Visualize Node test** runs a selected `.js`, `.mjs` or `.cjs` file directly with Node in the
   working tree after confirmation. It pauses in the debugger and offers stepping, a call stack,
   nearby executed source, local values and output. Files requiring a test runner's setup, TypeScript

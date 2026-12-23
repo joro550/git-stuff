@@ -16,6 +16,8 @@ import { symbolReferences, applySymbolRename } from './code-intelligence.js';
 import { symbolHistory } from './symbol-history.js';
 import { apiChanges } from './api-changes.js';
 import { semanticDiff, testSuggestions, deadCodeCandidates } from './code-insights.js';
+import { duplicateCode } from './duplicate-code.js';
+import { runCpuProfile } from './cpu-profile.js';
 import { startExecution, executionStatus, controlExecution } from './execution-visualizer.js';
 import { fileCoverage } from './coverage.js';
 import { angularAccessibility, runProjectTests } from './project-tools.js';
@@ -873,6 +875,8 @@ export const repoMethods = {
   semanticDiff,
   testSuggestions,
   deadCodeCandidates,
+  duplicateCode,
+  runCpuProfile,
   startExecution,
   executionStatus,
   controlExecution,

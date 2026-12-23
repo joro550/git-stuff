@@ -6,7 +6,23 @@ import { createRequire } from 'node:module';
 const MAX_OUTPUT = 1024 * 1024;
 const TIMEOUT = 120000;
 
-function run(command, args, options) {
+export async function resolveNodeScript(cwd, name) {
+  if (typeof name !== 'string' || path.isAbsolute(name) || !/\.(?:cjs|mjs|js)$/i.test(name) || name.includes('\0')) {
+    throw new Error('Choose a repository-relative JavaScript file (.js, .mjs or .cjs)');
+  }
+  const root = await fs.realpath(cwd);
+  const inside = (file) => {
+    const relative = path.relative(root, file);
+    return relative && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+  };
+  const candidate = path.resolve(root, name);
+  if (!inside(candidate)) throw new Error('JavaScript file must be inside the repository');
+  const file = await fs.realpath(candidate);
+  if (!inside(file) || !(await fs.stat(file)).isFile()) throw new Error('JavaScript file must be inside the repository');
+  return { root, file };
+}
+
+export function run(command, args, options) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { ...options, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     const stdout = [];

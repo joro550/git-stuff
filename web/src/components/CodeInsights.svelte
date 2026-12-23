@@ -11,6 +11,7 @@
   let result = $state.raw(null);
   let executionId = $state(null);
   let execution = $state.raw(null);
+  let localOnly = $state(false);
   let timer;
   let destroyed = false;
   let polling = false;
@@ -49,6 +50,50 @@
       if (!destroyed) busy = false;
     }
   }
+
+  async function findDuplicates() {
+    if (busy) return;
+    busy = true;
+    error = null;
+    result = null;
+    try {
+      const data = await api('duplicateCode', { path, content, rev: revision }, { repo });
+      if (!destroyed) result = { ...data, action: 'duplicates' };
+    } catch (err) {
+      if (!destroyed) error = err.message;
+    } finally {
+      if (!destroyed) busy = false;
+    }
+  }
+
+  async function profileCpu() {
+    if (busy) return;
+    const values = await formDialog('Profile Node CPU', [
+      { name: 'file', label: 'JavaScript script or test file', value: /\.(?:js|mjs|cjs)$/i.test(path) ? path : '' },
+      { name: 'args', label: 'Script arguments (optional)', value: '' },
+    ], {
+      confirmLabel: 'Continue',
+      intro: 'Runs the file directly with Node.js in the working tree, not via a test runner command. Arguments are parsed without a shell.',
+      validate: (v) => v.file.trim() ? null : 'Enter a script file',
+    });
+    if (!values || destroyed) return;
+    if (!(await confirmDialog('Run and profile this file?', `File: ${values.file.trim()}\nArguments: ${values.args}\n\nThis executes project code with your permissions and can change files or access the network. Output and profiling data may contain sensitive information. Only run trusted code.`, { confirmLabel: 'Run profile', danger: true }))) return;
+    if (destroyed) return;
+    busy = true;
+    error = null;
+    result = null;
+    try {
+      const data = await api('runCpuProfile', { path: values.file.trim(), args: values.args }, { repo });
+      if (!destroyed) result = { ...data, action: 'cpu-profile', file: values.file.trim() };
+    } catch (err) {
+      if (!destroyed) error = err.message;
+    } finally {
+      if (!destroyed) busy = false;
+    }
+  }
+
+  const ms = (value) => (value / 1000).toFixed(1);
+  const percentage = (value, total) => total ? (100 * value / total).toFixed(1) : '0.0';
 
   async function refreshExecution() {
     if (!executionId || destroyed || polling) return;
@@ -114,7 +159,11 @@
     <button class="btn btn-xs" disabled={busy} onclick={() => analyze('semanticDiff')}>Semantic diff</button>
     <button class="btn btn-xs" disabled={busy} onclick={() => analyze('testSuggestions')}>Suggest tests</button>
     <button class="btn btn-xs" disabled={busy} onclick={() => analyze('deadCodeCandidates')}>Dead-code candidates</button>
-    {#if revision === 'WORKTREE'}<button class="btn btn-xs" disabled={busy || executionId && execution?.state !== 'exited'} onclick={start}>Visualize Node test</button>{/if}
+    <button class="btn btn-xs" disabled={busy} onclick={findDuplicates}>Find duplicates</button>
+    {#if revision === 'WORKTREE'}
+      <button class="btn btn-xs" disabled={busy || executionId && execution?.state !== 'exited'} onclick={start}>Visualize Node test</button>
+      <button class="btn btn-xs" disabled={busy} onclick={profileCpu}>Profile Node CPU</button>
+    {/if}
   </div>
   {#if error}<div class="py-1"><ErrorBox message={error} /></div>{/if}
   {#if busy}<p>Working…</p>{/if}
@@ -142,7 +191,7 @@
           <button class="btn btn-xs mt-1" onclick={() => copyText(result.scaffold)}>Copy Node TODO scaffold</button>
           <pre class="whitespace-pre-wrap break-all">{result.scaffold}</pre>
         {/if}
-      {:else}
+      {:else if result.action === 'deadCodeCandidates'}
         <b>Possible unused declarations</b>
         <p class="opacity-70">Only non-exported top-level declarations with no other matching identifier in scanned JS/TS files. Dynamic references, other languages, generated code and unscanned files can hide uses. Candidates are not proof of dead code.</p>
         {#each result.notices as notice}<p>{notice}</p>{/each}
@@ -151,6 +200,43 @@
         <ul>{#each result.candidates as candidate, i (i)}
           <li><button class="link text-left" onclick={() => navigate('files', { rev: result.revision, path, line: candidate.line })}>{candidate.name} — line {candidate.line}</button>{#if result.hasCoverage} (line hits: {candidate.coverage ?? 'unknown'}){/if}</li>
         {:else}<li>No candidates found within this limited scan.</li>{/each}</ul>
+      {:else if result.action === 'duplicates'}
+        <b>Duplicate-code explorer</b>
+        <p class="opacity-70">jscpd token matches of at least 50 tokens spanning five lines. Scanned {result.scanned} JS/TS files at {result.revision === 'WORKTREE' ? 'the working tree' : result.revision.slice(0, 7)}. Matches are candidates, not necessarily safe to refactor; different language formats are compared separately.</p>
+        {#each result.notices as notice}<p>{notice}</p>{/each}
+        {#if result.truncated}<p>Only the first 200 matches are shown.</p>{/if}
+        <ul>{#each result.matches as match, i (i)}
+          <li class="mt-1">
+            <button class="link text-left" onclick={() => navigate('files', { rev: result.revision, path: match.first.path, line: match.first.start })}>{match.first.path}:{match.first.start}–{match.first.end}</button>
+            ↔
+            <button class="link text-left" onclick={() => navigate('files', { rev: result.revision, path: match.second.path, line: match.second.start })}>{match.second.path}:{match.second.start}–{match.second.end}</button>
+          </li>
+        {:else}<li>No duplicates found within the scanned files and thresholds.</li>{/each}</ul>
+      {:else if result.action === 'cpu-profile'}
+        <b>CPU profile: {result.file}</b>
+        <p>{result.reason || (result.code === 0 ? 'Script completed successfully.' : `Script failed (${result.signal || `exit code ${result.code}`}).`)}</p>
+        <p class="opacity-70">Sampled CPU time is an estimate, not wall-clock time; idle samples and child processes are excluded. Direct Node execution can modify files. Output is capped at 1 MiB; descendants may continue after timeout.</p>
+        {#if result.profileError}<div class="py-1"><ErrorBox message={result.profileError} /></div>{/if}
+        {#if result.profile}
+          <p>{result.profile.samples} samples · {ms(result.profile.sampledUs)} ms sampled{result.profile.idleSamples ? ` · ${result.profile.idleSamples} idle samples excluded` : ''}</p>
+          <label><input type="checkbox" class="checkbox checkbox-xs" bind:checked={localOnly} /> Repository functions only</label>
+          <div class="overflow-auto"><table class="table table-xs">
+            <thead><tr><th>Function</th><th>Location</th><th>Self CPU</th><th>Inclusive CPU</th></tr></thead>
+            <tbody>{#each (localOnly ? result.profile.localFunctions : result.profile.functions) as item, i (i)}
+              <tr><td>{item.name}</td><td>{#if item.local && item.line}<button class="link text-left" onclick={() => navigate('files', { rev: 'WORKTREE', path: item.file, line: item.line })}>{item.file}:{item.line}</button>{:else}{item.file}{item.line ? `:${item.line}` : ''}{/if}</td><td>{ms(item.selfUs)} ms ({percentage(item.selfUs, result.profile.sampledUs)}%)</td><td>{ms(item.totalUs)} ms ({percentage(item.totalUs, result.profile.sampledUs)}%)</td></tr>
+            {:else}<tr><td colspan="4">No sampled functions match this filter.</td></tr>{/each}</tbody>
+          </table></div>
+          {#if localOnly ? result.profile.localFunctionsTruncated : result.profile.functionsTruncated}<p>Function ranking is limited to 100 entries.</p>{/if}
+          <details class="mt-1"><summary>Sampled call tree{result.profile.treeTruncated ? ' (first 100 frames)' : ''}</summary>
+            {#each result.profile.tree as frame, i (i)}
+              <div style:padding-left="{Math.min(frame.depth, 8) * 12}px">
+                <span>{frame.name} — {frame.file}{frame.line ? `:${frame.line}` : ''}: {ms(frame.totalUs)} ms inclusive</span>
+                <div class="bg-primary/40 h-1" style:width="{percentage(frame.totalUs, result.profile.sampledUs)}%"></div>
+              </div>
+            {/each}
+          </details>
+        {/if}
+        <details><summary>Script output</summary><pre class="whitespace-pre-wrap break-all max-h-48 overflow-auto">{result.stdout}{result.stderr ? `\n${result.stderr}` : ''}</pre></details>
       {/if}
     </div>
   {/if}
