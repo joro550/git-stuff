@@ -99,6 +99,7 @@
       { name: 'from', label: 'From', value: item?.from || '' },
       { name: 'to', label: 'To', value: item?.to || '' },
       { name: 'notes', label: 'Handover notes', type: 'textarea', value: item?.notes || '' },
+      { name: 'dueDate', label: 'Due date (optional, YYYY-MM-DD)', value: item?.dueDate || '', placeholder: 'YYYY-MM-DD' },
       { name: 'status', label: 'Status', type: 'select', value: item?.status || 'planned', options: [
         { value: 'planned', label: 'Planned' }, { value: 'in-progress', label: 'In progress' }, { value: 'done', label: 'Done' },
       ] },
@@ -243,6 +244,7 @@
                 <button class="btn btn-xs" disabled={savingHandoffs} onclick={() => removeHandoff(item)}>Remove</button>
               </div>
               {#if item.notes}<p class="whitespace-pre-wrap">{item.notes}</p>{/if}
+              {#if item.dueDate}<p class="text-xs">Due: {item.dueDate}</p>{/if}
             </div>
           {:else}<p class="opacity-60">No handovers planned yet.</p>{/each}
         {/if}

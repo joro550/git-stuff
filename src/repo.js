@@ -11,6 +11,7 @@ import { moduleMethods, lfsPointer } from './modules.js';
 import { bisectMethods } from './bisect.js';
 import { undoMethods, undoPeek } from './undo.js';
 import { handoffMethods } from './handoffs.js';
+import { reviewTemplateMethods } from './review-templates.js';
 import {
   FS, LOG_FORMAT, parseLog, parseStatus, parseBranches, BRANCH_FIELDS,
   parseWorktrees, parseBlame, parseNameStatusZ, parseNumstatZ, parseLsTree, parseRemotes,
@@ -848,6 +849,7 @@ export const repoMethods = {
   ...bisectMethods,
   ...undoMethods,
   ...handoffMethods,
+  ...reviewTemplateMethods,
   codeKnowledge,
   codeKnowledgeHistory,
   reviewKnowledge,

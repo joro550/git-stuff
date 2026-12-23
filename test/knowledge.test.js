@@ -7,6 +7,7 @@ import { git } from '../src/git.js';
 import { codeKnowledge, codeKnowledgeHistory, reviewKnowledge } from '../src/knowledge.js';
 import { linkAliases, isInactive, groupContributors, knowledgeEntries, knowledgeFolders, layoutKnowledgeMap } from '../web/src/lib/knowledge.js';
 import { repoMethods } from '../src/repo.js';
+import { overdueHandoffEvents } from '../src/notify.js';
 
 test('shared knowledge handovers persist and reject stale edits', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'gitstuff-handoff-'));
@@ -18,10 +19,25 @@ test('shared knowledge handovers persist and reject stale edits', async () => {
     assert.deepEqual((await repoMethods.knowledgeHandoffs(dir)).items, [item]);
     await assert.rejects(repoMethods.saveKnowledgeHandoffs(dir, { items: [], revision: null }), /changed on disk/);
     await assert.rejects(repoMethods.saveKnowledgeHandoffs(dir, { items: [{ ...item, status: 'invalid' }], revision: saved.revision }), /Invalid/);
-    assert.deepEqual((await repoMethods.knowledgeHandoffs(dir)).items, [item]);
+    await assert.rejects(repoMethods.saveKnowledgeHandoffs(dir, { items: [{ ...item, dueDate: '2025-02-29' }], revision: saved.revision }), /Invalid/);
+    const dated = { ...item, dueDate: '2024-02-29' };
+    await repoMethods.saveKnowledgeHandoffs(dir, { items: [dated], revision: saved.revision });
+    assert.deepEqual((await repoMethods.knowledgeHandoffs(dir)).items, [dated]);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test('overdue handover alerts are deduplicated and reset when resolved', () => {
+  const now = Date.parse('2025-02-02T00:00:00Z');
+  const item = { id: 'one', area: 'src', status: 'planned', dueDate: '2025-02-01' };
+  const first = overdueHandoffEvents('repo', [item], new Map(), now);
+  assert.equal(first.events.length, 1);
+  assert.equal(overdueHandoffEvents('repo', [item], first.alerts, now).events.length, 0);
+  const resolved = overdueHandoffEvents('repo', [{ ...item, status: 'done' }], first.alerts, now);
+  assert.equal(resolved.alerts.size, 0);
+  assert.equal(overdueHandoffEvents('repo', [item], resolved.alerts, now).events.length, 1);
+  assert.equal(overdueHandoffEvents('repo', [{ ...item, dueDate: '2025-02-02' }], new Map(), now).events.length, 0);
 });
 
 test('knowledge counts blamed lines and historical commits, excluding binary files', async () => {

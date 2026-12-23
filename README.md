@@ -96,7 +96,13 @@ file touches in the 90 days before the selected commit. WORKTREE uses committed 
 uncommitted changes.
 
 Knowledge handover plans are saved in `.gitstuff/knowledge-handoffs.json` in the working tree; commit
-that file to share plans. The editor detects changes made since the plan was loaded.
+that file to share plans. The editor detects changes made since the plan was loaded. Optional due dates
+produce in-app overdue reminders on notification checks, once per date per app run; notifications must
+be enabled and the repository must be recent.
+
+Review comment templates are stored in `.gitstuff/review-templates.json`; commit that file to share
+them. Insert a template into a general PR comment, or save and delete templates from the review view.
+The editor rejects changes if the shared file has changed on disk.
 
 ## Other workflows
 
@@ -112,7 +118,9 @@ that file to share plans. The editor detects changes made since the plan was loa
   request can leave the tag behind. Azure DevOps creates a remote Git tag only; download notes separately.
   Publication requires confirmation and the target commit is fixed when notes are generated.
 - Settings → Repository health checks Git, the working tree, identity and optional LFS. Host
-  connectivity is checked separately and does not send the access token.
+  connectivity is checked separately and does not send the access token. The optional diagnostics
+  preview and download contain only the browser platform and fixed health-check categories and
+  statuses, not paths or logs.
 
 ## Security
 

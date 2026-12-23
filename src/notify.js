@@ -12,6 +12,7 @@ import { git, gitOut } from './git.js';
 import { loadStore, saveStore } from './store.js';
 import { readStackConfig, isAncestor } from './stack.js';
 import { forgeMethods, FORGE_LABEL } from './forge.js';
+import { handoffMethods } from './handoffs.js';
 
 const MAX_EVENTS = 100;
 const DEFAULTS = { enabled: true, intervalMin: 10, fetch: true, staleDays: 3 };
@@ -22,6 +23,8 @@ let readUpTo = 0;
 const snapshots = new Map(); // repo path -> last snapshot
 const repoErrors = new Map(); // repo path -> last fetch error
 const staleAlerts = new Map(); // repo path -> PR number -> activity last alerted
+const handoffAlerts = new Map();
+const handoffErrors = new Map();
 const listeners = new Set();
 let lastCheck = null;
 let running = null; // promise of the check in progress
@@ -225,6 +228,20 @@ export function staleReviewEvents(repo, snapshot, previousAlerts, days, now = Da
   return { events, alerts: nextAlerts };
 }
 
+export function overdueHandoffEvents(repo, items, previousAlerts, now = Date.now()) {
+  const today = new Date(now).toISOString().slice(0, 10);
+  const alerts = new Map();
+  const events = [];
+  for (const item of items) {
+    if (!item.dueDate || item.dueDate >= today || item.status === 'done') continue;
+    alerts.set(item.id, item.dueDate);
+    if (previousAlerts.get(item.id) === item.dueDate) continue;
+    events.push({ repo, repoName: path.basename(repo), kind: 'handoff', level: 'warning',
+      title: 'Knowledge handover overdue', body: `${item.area} was due ${item.dueDate}.` });
+  }
+  return { alerts, events };
+}
+
 // ----- checking --------------------------------------------------------------------------------
 
 async function checkRepo(dir, { fetch, staleDays }) {
@@ -248,7 +265,17 @@ async function checkRepo(dir, { fetch, staleDays }) {
   snapshots.set(top, next);
   const stale = staleReviewEvents(top, staleSnapshot, staleAlerts.get(top) || new Map(), staleDays);
   staleAlerts.set(top, stale.alerts);
-  return [...diffSnapshots(top, prev, next), ...stale.events].map(push);
+  let reminders = [];
+  try {
+    const plan = await handoffMethods.knowledgeHandoffs(top);
+    const overdue = overdueHandoffEvents(top, plan.items, handoffAlerts.get(top) || new Map());
+    handoffAlerts.set(top, overdue.alerts);
+    reminders = overdue.events;
+    handoffErrors.delete(top);
+  } catch (err) {
+    handoffErrors.set(top, `Handover plans: ${err.message}`);
+  }
+  return [...diffSnapshots(top, prev, next), ...stale.events, ...reminders].map(push);
 }
 
 /** Check every recent repository now (one run at a time). */
@@ -296,6 +323,8 @@ export function resetNotifications() {
   snapshots.clear();
   repoErrors.clear();
   staleAlerts.clear();
+  handoffAlerts.clear();
+  handoffErrors.clear();
   readUpTo = 0;
   lastCheck = null;
 }
@@ -327,6 +356,7 @@ export const notifyAppMethods = {
       broadcast('status', status());
     }
     const errors = Object.fromEntries(repoErrors);
+    for (const [repo, error] of handoffErrors) errors[repo] = [errors[repo], error].filter(Boolean).join('\n');
     return { events: events.slice().reverse(), ...status(), readUpTo, errors, settings: await readNotifySettings() };
   },
 

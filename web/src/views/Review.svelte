@@ -60,6 +60,9 @@
   let newComment = $state('');
   let commentInput = $state(null);
   let postingComment = $state(false);
+  let templates = $state.raw(null);
+  let templateError = $state(null);
+  let selectedTemplate = $state('');
   let ci = $state.raw(null);
   let ciError = $state(null);
   let reviewed = $state([]);
@@ -578,6 +581,45 @@
     }
   }
 
+  async function loadTemplates() {
+    try {
+      templates = await api('reviewTemplates');
+      templateError = null;
+    } catch (err) {
+      templateError = err.message;
+    }
+  }
+
+  async function saveTemplate() {
+    if (!templates || templateError) return;
+    const values = await formDialog('Save shared review template', [
+      { name: 'name', label: 'Template name' },
+      { name: 'body', label: 'Template text', type: 'textarea', value: newComment },
+    ], { confirmLabel: 'Save', validate: (v) => v.name.trim() && v.body.trim() ? null : 'Enter a name and template text' });
+    if (!values) return;
+    const name = values.name.trim();
+    const existing = templates.items.find((item) => item.name.toLowerCase() === name.toLowerCase());
+    if (existing && !(await confirmDialog(`Replace ${existing.name}?`, 'The shared template will be overwritten.', { confirmLabel: 'Replace' }))) return;
+    try {
+      templates = await api('saveReviewTemplates', { revision: templates.revision, items: [...templates.items.filter((item) => item !== existing), { name, body: values.body }] });
+      selectedTemplate = name;
+      toast('Template saved in the working tree; commit it to share', 'success');
+    } catch (err) {
+      templateError = err.message;
+    }
+  }
+
+  async function deleteTemplate() {
+    if (!templates || templateError || !selectedTemplate) return;
+    if (!(await confirmDialog(`Delete ${selectedTemplate}?`, 'This changes the shared templates file.', { confirmLabel: 'Delete', danger: true }))) return;
+    try {
+      templates = await api('saveReviewTemplates', { revision: templates.revision, items: templates.items.filter((item) => item.name !== selectedTemplate) });
+      selectedTemplate = '';
+    } catch (err) {
+      templateError = err.message;
+    }
+  }
+
   function draftGeneralComment() {
     if (!newComment.trim() || !data?.pr.sha) return;
     const draft = { id: crypto.randomUUID(), kind: 'general', sha: data.pr.sha, baseSha: data.pr.baseSha, body: newComment };
@@ -672,6 +714,7 @@
   }
 
   onMount(async () => {
+    loadTemplates();
     try {
       savedFilters = loadReviewFilters(localStorage);
     } catch (err) {
@@ -982,6 +1025,16 @@
                 <Empty text="No general comments yet" />
               {/each}
               <div class="flex flex-col gap-1 mt-2">
+                {#if templateError}<ErrorBox message={templateError} /><button class="btn btn-xs" onclick={loadTemplates}>Reload templates</button>{/if}
+                <div class="flex flex-wrap gap-2">
+                  <select class="select select-sm" aria-label="Shared review template" bind:value={selectedTemplate} disabled={!templates || !!templateError}>
+                    <option value="">Choose shared template</option>
+                    {#each templates?.items || [] as template (template.name)}<option value={template.name}>{template.name}</option>{/each}
+                  </select>
+                  <button class="btn btn-sm" disabled={!selectedTemplate || !!templateError} onclick={() => { const item = templates.items.find((t) => t.name === selectedTemplate); if (item) newComment = [newComment, item.body].filter(Boolean).join('\n\n'); }}>Insert</button>
+                  <button class="btn btn-sm" disabled={!templates || !!templateError} onclick={saveTemplate}>Save template</button>
+                  <button class="btn btn-sm" disabled={!selectedTemplate || !!templateError} onclick={deleteTemplate}>Delete template</button>
+                </div>
                 <textarea class="textarea w-full" rows="3" aria-label="Comment on {data.pr.ref}" placeholder="Add a comment to {data.pr.ref}…" bind:value={newComment} bind:this={commentInput}
                   onkeydown={(e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && comment()}></textarea>
                 <div class="flex gap-2"><button class="btn btn-sm btn-primary" disabled={!newComment.trim() || postingComment} onclick={comment}>{postingComment ? 'Posting…' : 'Post comment'}</button><button class="btn btn-sm" disabled={!newComment.trim() || !data.pr.sha || postingComment} onclick={draftGeneralComment}>Save draft</button></div>

@@ -4,6 +4,13 @@ import path from 'node:path';
 const DIR = '.gitstuff';
 const FILE = 'knowledge-handoffs.json';
 
+export function validDueDate(value) {
+  if (value == null || value === '') return true;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
 async function location(cwd, create) {
   const dir = path.join(cwd, DIR);
   try {
@@ -28,7 +35,7 @@ function validate(items) {
   const ids = new Set();
   for (const item of items) {
     if (!item || typeof item !== 'object' || !['id', 'area', 'from', 'to', 'notes', 'status'].every((key) => typeof item[key] === 'string' && item[key].length <= 4000)
-      || !item.id || !item.area || !['planned', 'in-progress', 'done'].includes(item.status) || ids.has(item.id)) throw new Error('Invalid handover plan entry');
+      || !item.id || !item.area || !['planned', 'in-progress', 'done'].includes(item.status) || !validDueDate(item.dueDate) || ids.has(item.id)) throw new Error('Invalid handover plan entry');
     ids.add(item.id);
   }
 }
