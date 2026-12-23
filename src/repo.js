@@ -4,7 +4,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { git, gitOut, safeRef, tokenize, getActivity, clearActivity } from './git.js';
-import { codeKnowledge } from './knowledge.js';
+import { codeKnowledge, codeKnowledgeHistory, reviewKnowledge } from './knowledge.js';
+import { stackMethods, stackOverview, readStackConfig, setParent, reparentChildren, renameParent } from './stack.js';
+import { predictMethods } from './predict.js';
+import { moduleMethods, lfsPointer } from './modules.js';
+import { bisectMethods } from './bisect.js';
 import {
   FS, LOG_FORMAT, parseLog, parseStatus, parseBranches, BRANCH_FIELDS,
   parseWorktrees, parseBlame, parseNameStatusZ, parseNumstatZ, parseLsTree, parseRemotes,
@@ -132,6 +136,8 @@ async function showBlob(cwd, rev, file) {
 
 function blobResult(buf) {
   if (buf == null) return { missing: true };
+  const lfs = lfsPointer(buf);
+  if (lfs) return { lfs, size: lfs.size };
   if (isBinary(buf)) return { binary: true, size: buf.length };
   if (buf.length > MAX_TEXT) return { tooLarge: true, size: buf.length };
   return { content: buf.toString('utf8'), size: buf.length };
@@ -218,7 +224,7 @@ export const repoMethods = {
     const [top, gitDir, commonDirRaw] = revs.split('\n');
     const commonDir = path.resolve(top, commonDirRaw);
     const status = parseStatus(statusOut);
-    const state = await repoState(gitDir);
+    const [state, stack] = await Promise.all([repoState(gitDir), stackOverview(cwd, status.branch.head)]);
     let headSubject = null;
     if (status.branch.oid) {
       headSubject = await gitOut(cwd, ['log', '-1', '--format=%s', 'HEAD']).catch(() => null);
@@ -231,6 +237,7 @@ export const repoMethods = {
       name: path.basename(top),
       status,
       state,
+      stack,
       headSubject,
       stashCount: stashOut.stdout.split('\n').filter(Boolean).length,
       remotes: remotesOut.split('\n').filter(Boolean),
@@ -251,6 +258,11 @@ export const repoMethods = {
     if (p.kind === 'conflicted') {
       const buf = await fsp.readFile(path.join(cwd, file)).catch(() => null);
       return { conflicted: true, ...blobResult(buf) };
+    }
+    if (bool(p.submodule)) {
+      const sum = await gitOut(cwd, ['diff', ...(p.kind === 'staged' ? ['--cached'] : []), '--submodule=log', '--', file]);
+      const st = await git(path.join(cwd, file), ['status', '--porcelain'], { allowFail: true });
+      return { submodule: { path: file, abs: path.join(cwd, file), summary: sum, dirty: st.code === 0 ? st.stdout.split('\n').filter(Boolean).length : null } };
     }
     const args = ['diff', '--no-ext-diff', ...wsArgs(p), '-M'];
     if (p.kind === 'staged') args.push('--cached');
@@ -391,7 +403,11 @@ export const repoMethods = {
       const r = await git(cwd, ['rev-parse', '--abbrev-ref', `${branch}@{upstream}`], { allowFail: true });
       if (r.code === 0) upstream = r.stdout.trim();
     }
-    if (p.remote || !upstream || bool(p.setUpstream)) {
+    if (upstream && !p.remote && !bool(p.setUpstream) && branch !== (await currentBranch(cwd))) {
+      const remote = (await git(cwd, ['config', '--get', `branch.${branch}.remote`], { allowFail: true })).stdout.trim();
+      const merge = (await git(cwd, ['config', '--get', `branch.${branch}.merge`], { allowFail: true })).stdout.trim();
+      args.push(safeRef(remote, 'remote'), `${safeRef(branch, 'branch')}:${safeRef(merge.replace(/^refs\/heads\//, '') || branch, 'remote branch')}`);
+    } else if (p.remote || !upstream || bool(p.setUpstream)) {
       if (!branch) throw new Error('Cannot push a detached HEAD without a target branch');
       const remote = p.remote || (await defaultRemote(cwd, branch));
       if (!remote) throw new Error('No remote configured. Add a remote first.');
@@ -422,8 +438,12 @@ export const repoMethods = {
   async createBranch(cwd, p) {
     const name = safeRef(p.name, 'branch name');
     const start = p.start ? safeRef(p.start, 'start point') : null;
+    const parent = start || (await currentBranch(cwd));
     if (bool(p.checkout)) await git(cwd, ['switch', '-c', name, ...(start ? [start] : []), ...(bool(p.noTrack) ? ['--no-track'] : [])]);
     else await git(cwd, ['branch', name, ...(start ? [start] : [])]);
+    if (p.stack !== false && parent && parent !== name && (await git(cwd, ['rev-parse', '--verify', '-q', `refs/heads/${parent}`], { allowFail: true })).code === 0) {
+      await setParent(cwd, name, parent);
+    }
     return true;
   },
 
@@ -457,7 +477,20 @@ export const repoMethods = {
 
   async deleteBranch(cwd, p) {
     const names = paths(p.names || p.name).map((n) => safeRef(n, 'branch'));
-    await git(cwd, ['branch', bool(p.force) ? '-D' : '-d', ...names]);
+    for (const n of names) {
+      const before = await readStackConfig(cwd);
+      await reparentChildren(cwd, n);
+      const r = await git(cwd, ['branch', bool(p.force) ? '-D' : '-d', n], { allowFail: true });
+      if (r.code !== 0) {
+        for (const [child, parent] of Object.entries(before.parents)) {
+          if (parent !== n) continue;
+          await git(cwd, ['config', '--local', `branch.${child}.gitstuff-parent`, parent]);
+          if (before.bases[child]) await git(cwd, ['config', '--local', `branch.${child}.gitstuff-base`, before.bases[child]]);
+          else await git(cwd, ['config', '--local', '--unset-all', `branch.${child}.gitstuff-base`], { allowFail: true });
+        }
+        throw new Error(r.stderr.trim());
+      }
+    }
     return true;
   },
 
@@ -469,7 +502,10 @@ export const repoMethods = {
   },
 
   async renameBranch(cwd, p) {
-    await git(cwd, ['branch', '-m', safeRef(p.oldName, 'branch'), safeRef(p.newName, 'new name')]);
+    const oldName = safeRef(p.oldName, 'branch');
+    const newName = safeRef(p.newName, 'new name');
+    await git(cwd, ['branch', '-m', oldName, newName]);
+    await renameParent(cwd, oldName, newName);
     return true;
   },
 
@@ -749,7 +785,13 @@ export const repoMethods = {
 
   // ----- files -------------------------------------------------------------
 
+  ...stackMethods,
+  ...predictMethods,
+  ...moduleMethods,
+  ...bisectMethods,
   codeKnowledge,
+  codeKnowledgeHistory,
+  reviewKnowledge,
 
   async fileHistory(cwd, p) {
     if (!p.path) throw new Error('Missing path');
@@ -1029,6 +1071,9 @@ export const repoMethods = {
     args.push(target);
     if (p.ref) args.push(safeRef(p.ref));
     const r = await git(cwd, args);
+    if (p.newBranch && p.ref && p.stack !== false && (await git(cwd, ['rev-parse', '--verify', '-q', `refs/heads/${p.ref}`], { allowFail: true })).code === 0) {
+      await setParent(cwd, p.newBranch, p.ref);
+    }
     return { path: target, output: (r.stdout + r.stderr).trim() };
   },
 

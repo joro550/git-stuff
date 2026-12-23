@@ -111,11 +111,18 @@ export const moduleMethods = {
     if (!p.path) throw new Error('Missing path');
     const { submodules } = await moduleMethods.submodules(cwd);
     const s = submodules.find((x) => x.path === p.path);
+    if (!s || s.nested || !s.name) throw new Error('Select a top-level submodule to remove');
+    const common = path.resolve(cwd, (await gitOut(cwd, ['rev-parse', '--git-common-dir'])).trim());
+    const modulesDir = path.resolve(common, 'modules');
+    const stored = path.resolve(modulesDir, s.name);
+    const relative = path.relative(modulesDir, stored);
+    if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+      throw new Error('Invalid submodule storage location');
+    }
     await git(cwd, ['submodule', 'deinit', '-f', '--', p.path], { allowFail: true });
     await git(cwd, ['rm', '-q', '-f', '--', p.path]);
     // Remove its stored repository too, so the same path/name can be added again later.
-    const common = path.resolve(cwd, (await gitOut(cwd, ['rev-parse', '--git-common-dir'])).trim());
-    if (s?.name) await fs.rm(path.join(common, 'modules', s.name), { recursive: true, force: true });
+    await fs.rm(stored, { recursive: true, force: true });
     return true;
   },
 

@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { reviewDraftKey, loadReviewDrafts, saveReviewDrafts, suggestionBody, publishReviewDrafts } from '../web/src/lib/review-drafts.js';
 import { reviewDependencies } from '../web/src/lib/review-dependencies.js';
+import { loadReviewFilters, saveReviewFilters } from '../web/src/lib/review-filters.js';
 
 test('drafts persist per repository and PR and suggestions use provider syntax', () => {
   const values = new Map();
@@ -46,4 +47,14 @@ test('dependency view orders parents before children and handles cycles and ambi
   const rows = reviewDependencies(prs.filter((pr) => pr.number !== 5));
   assert.deepEqual(rows.slice(0, 2).map((row) => [row.pr.number, row.depth]), [[1, 0], [2, 1]]);
   assert.equal(rows.filter((row) => row.cycle).length, 2);
+});
+
+test('named review filters preserve scope and reject corrupt saved data', () => {
+  const values = new Map();
+  const storage = { getItem: (key) => values.get(key), setItem: (key, value) => values.set(key, value) };
+  const filters = [{ name: 'Failed inbox', query: 'alice', state: 'open', failedOnly: true, inbox: true }];
+  saveReviewFilters(storage, filters);
+  assert.deepEqual(loadReviewFilters(storage), filters);
+  saveReviewFilters(storage, [filters[0], { ...filters[0], name: 'failed inbox' }]);
+  assert.throws(() => loadReviewFilters(storage), /Duplicate/);
 });

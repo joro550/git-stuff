@@ -37,6 +37,25 @@ after(() => {
   fs.rmSync(home, { recursive: true, force: true });
 });
 
+test('bisect status is available through the authenticated API', async () => {
+  const app = createServer({ initialRepo: dir });
+  const port = await app.listen(0);
+  const root = `http://127.0.0.1:${port}`;
+  try {
+    const html = await (await fetch(root)).text();
+    const token = html.match(/name="gitstuff-token" content="([^"]+)"/)?.[1];
+    assert.ok(token);
+    const response = await fetch(`${root}/api/bisectStatus`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GitStuff-Token': token },
+      body: JSON.stringify({ repo: dir }),
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).data, { active: false });
+  } finally {
+    await new Promise((resolve) => app.server.close(resolve));
+  }
+});
+
 test('manual bisect: good/bad marks converge on the first bad commit', async () => {
   assert.equal((await m.bisectStatus(dir)).active, false);
   await assert.rejects(m.bisectStart(dir, { bad: 'HEAD', good: [] }), /good commit/);

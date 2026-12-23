@@ -42,6 +42,7 @@ hooks, credential helpers and SSH keys all apply.
 
 Configure a host and access token under Settings → Code hosting. The Review view shows conversations,
 checks and merge readiness; click a diff line number to start a conversation or mark files reviewed.
+Use **Comment** in the PR toolbar to write a general comment, or reply within an existing conversation.
 Progress is saved in this browser for the exact verified PR diff and is not shared with the host.
 Line comments can be saved as local drafts or posted immediately; general comments also support local
 drafts. Submit drafts from the conversation panel. They are posted one at a time, so a failed submission
@@ -54,7 +55,13 @@ who have not approved, while Azure DevOps includes reviewers with no vote.
 The failed-check filter fetches checks on demand; unknown or unavailable results are excluded and
 reported. Dependency view infers relationships from PR source and target branch names, not an
 authoritative hosting-provider dependency graph. Background notifications check recent repositories
-for review requests and PR updates; the first check establishes a baseline.
+for review requests and PR updates; the first check establishes a baseline. Save named review filters
+in the browser, including their inbox scope. In a PR's conversation, **Reviewer handoff** ranks active
+Git contributors by blamed lines in changed files at the target revision. These are suggestions, not
+verified host identities or availability; new, binary and unavailable files are reported separately.
+PR inactivity alerts default to three days and can be changed under Settings → Notifications. GitHub
+and GitLab use the host's update time. Azure DevOps checks creation, pushes and comments, but other
+activity may not be reflected. Alerts are deduplicated until activity changes or the app restarts.
 
 Completion displays the available checks and conversation warnings, but the hosting service remains
 the authority on merge policies. Some checks or build details may be unavailable due to permissions
@@ -67,13 +74,19 @@ proxy, and may not see system VPN or proxy settings.
 
 ## Code knowledge
 
-In Files, use **Knowledge** on a file, folder or the repository. The view combines Git blame line
-counts with non-merge commit counts and lets you mark contributors inactive. The unknown percentage
-is the share of analyzed lines attributed to those contributors, not a measure of actual expertise.
-Inactive markings are stored in this browser per repository; identities are grouped by Git email.
-The first analysis is limited to 200 files, with an option to analyze all. Binary files, files over
-1 MiB, symlinks and submodules are excluded and reported; history is capped at 10,000 commits.
-WORKTREE uses committed HEAD and excludes uncommitted changes.
+In Files, use **Knowledge** on a file, folder or the repository. Its interactive treemap sizes areas by
+attributed lines and colors them by the share attributed to inactive contributors. Drill into folders
+and use the risk dashboard to compare that share and recent file touches. The view combines Git blame
+line counts with non-merge commit counts; neither is a measure of actual expertise. Mark contributors
+inactive or link their Git identities using **Link alias**. Both settings are stored in this browser
+per repository and are also used for reviewer suggestions.
+
+Historical knowledge samples six monthly Git revisions ending at the selected revision. It applies
+today's inactive markings retroactively, not the historical membership of a team. The first analysis
+is limited to 200 files, with an option to analyze all. Binary files, files over 1 MiB, symlinks and
+submodules are excluded and reported; history is capped at 10,000 commits. Folder activity counts
+file touches in the 90 days before the selected commit. WORKTREE uses committed HEAD and excludes
+uncommitted changes.
 
 ## Security
 

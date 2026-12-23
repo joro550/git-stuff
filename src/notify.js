@@ -14,13 +14,14 @@ import { readStackConfig, isAncestor } from './stack.js';
 import { forgeMethods, FORGE_LABEL } from './forge.js';
 
 const MAX_EVENTS = 100;
-const DEFAULTS = { enabled: true, intervalMin: 10, fetch: true };
+const DEFAULTS = { enabled: true, intervalMin: 10, fetch: true, staleDays: 3 };
 
 const events = [];
 let eventId = 0;
 let readUpTo = 0;
 const snapshots = new Map(); // repo path -> last snapshot
 const repoErrors = new Map(); // repo path -> last fetch error
+const staleAlerts = new Map(); // repo path -> PR number -> activity last alerted
 const listeners = new Set();
 let lastCheck = null;
 let running = null; // promise of the check in progress
@@ -93,6 +94,7 @@ export async function takeSnapshot(top, { prs = true } = {}) {
   let reviewInbox = null;
   let reviewUpdates = null;
   let reviewError = null;
+  let reviewComplete = false;
   if (prs && Object.keys(parents).length) {
     const r = await forgeMethods.stackPRs(top).catch(() => null);
     if (r && !r.forge?.error) {
@@ -106,19 +108,23 @@ export async function takeSnapshot(top, { prs = true } = {}) {
     try {
       const info = await forgeMethods.forgeInfo(top);
       if (!info.error && info.hasToken) {
+        forge ||= info.type;
         const [inbox, updates] = await Promise.allSettled([forgeMethods.prInbox(top), forgeMethods.prUpdates(top)]);
         const errors = [];
         if (inbox.status === 'fulfilled') reviewInbox = Object.fromEntries(inbox.value.prs.map((item) => [item.number, item]));
         else errors.push(`inbox: ${inbox.reason.message}`);
-        if (updates.status === 'fulfilled') reviewUpdates = Object.fromEntries(updates.value.prs.map((item) => [item.number, item]));
-        else errors.push(`pull requests: ${updates.reason.message}`);
+        if (updates.status === 'fulfilled') {
+          reviewUpdates = Object.fromEntries(updates.value.prs.map((item) => [item.number, item]));
+          errors.push(...(updates.value.warnings || []));
+        } else errors.push(`pull requests: ${updates.reason.message}`);
+        reviewComplete = inbox.status === 'fulfilled' && updates.status === 'fulfilled' && !inbox.value.truncated && !updates.value.truncated;
         if (errors.length) reviewError = `Review inbox: ${errors.join('; ')}`;
       }
     } catch (err) {
       reviewError = `Review inbox: ${err.message}`;
     }
   }
-  return { head, branches, stale, prs: pr, forge, reviewInbox, reviewUpdates, reviewError };
+  return { head, branches, stale, prs: pr, forge, reviewInbox, reviewUpdates, reviewError, reviewComplete };
 }
 
 /** Events between two snapshots of the same repository (pure, exported for tests). */
@@ -189,9 +195,39 @@ export function diffSnapshots(repo, prev, next) {
   return out;
 }
 
+export function staleReviewEvents(repo, snapshot, previousAlerts, days, now = Date.now()) {
+  const items = { ...(snapshot.reviewUpdates || {}) };
+  if (snapshot.forge !== 'azure') {
+    for (const [number, item] of Object.entries(snapshot.reviewInbox || {})) {
+      if (!items[number]) items[number] = { ...item, activity: item.updated, activitySource: 'host update time' };
+    }
+  }
+  const nextAlerts = new Map(previousAlerts);
+  if (snapshot.reviewComplete) {
+    for (const number of nextAlerts.keys()) if (!Object.hasOwn(items, number)) nextAlerts.delete(number);
+  }
+  const events = [];
+  for (const [number, pr] of Object.entries(items)) {
+    const time = Date.parse(pr.activity);
+    if (!Number.isFinite(time)) continue;
+    if (now - time < days * 86400000) {
+      nextAlerts.delete(number);
+      continue;
+    }
+    if (nextAlerts.get(number) === pr.activity) continue;
+    nextAlerts.set(number, pr.activity);
+    events.push({
+      repo, repoName: path.basename(repo), kind: 'stale-pr', level: 'warning', number: pr.number,
+      url: pr.url, pr: pr.ref, title: `${pr.ref} has been inactive for at least ${days} days`,
+      body: `${pr.title}. Last detected activity: ${pr.activity} (${pr.activitySource}).`,
+    });
+  }
+  return { events, alerts: nextAlerts };
+}
+
 // ----- checking --------------------------------------------------------------------------------
 
-async function checkRepo(dir, { fetch }) {
+async function checkRepo(dir, { fetch, staleDays }) {
   const r = await git(dir, ['rev-parse', '--show-toplevel'], { allowFail: true });
   if (r.code !== 0) return [];
   const top = path.resolve(r.stdout.trim());
@@ -202,6 +238,7 @@ async function checkRepo(dir, { fetch }) {
   }
   const next = await takeSnapshot(top);
   const prev = snapshots.get(top);
+  const staleSnapshot = { forge: next.forge, reviewUpdates: next.reviewUpdates, reviewInbox: next.reviewInbox, reviewComplete: next.reviewComplete };
   // Keep the last known PR state when the code host could not be reached this time.
   if (next.prs === null && prev) next.prs = prev.prs;
   if (next.reviewInbox === null && prev) next.reviewInbox = prev.reviewInbox;
@@ -209,7 +246,9 @@ async function checkRepo(dir, { fetch }) {
   if (next.reviewError) repoErrors.set(top, next.reviewError);
   else if (!fetch && repoErrors.get(top)?.startsWith('Review inbox:')) repoErrors.delete(top);
   snapshots.set(top, next);
-  return diffSnapshots(top, prev, next).map(push);
+  const stale = staleReviewEvents(top, staleSnapshot, staleAlerts.get(top) || new Map(), staleDays);
+  staleAlerts.set(top, stale.alerts);
+  return [...diffSnapshots(top, prev, next), ...stale.events].map(push);
 }
 
 /** Check every recent repository now (one run at a time). */
@@ -223,7 +262,7 @@ export function checkAll(opts = {}) {
     const found = [];
     for (const p of paths) {
       try {
-        found.push(...(await checkRepo(p, { fetch })));
+        found.push(...(await checkRepo(p, { fetch, staleDays: settings.staleDays })));
       } catch { /* repository moved or broken: the dashboard shows that */ }
     }
     lastCheck = new Date().toISOString();
@@ -256,6 +295,7 @@ export function resetNotifications() {
   events.length = 0;
   snapshots.clear();
   repoErrors.clear();
+  staleAlerts.clear();
   readUpTo = 0;
   lastCheck = null;
 }
@@ -298,6 +338,11 @@ export const notifyAppMethods = {
     const next = { ...cur };
     if (p.enabled != null) next.enabled = !!p.enabled;
     if (p.fetch != null) next.fetch = !!p.fetch;
+    if (p.staleDays != null) {
+      const n = Number(p.staleDays);
+      if (!Number.isInteger(n) || n < 1 || n > 3650) throw new Error('Stale PR days must be between 1 and 3650');
+      next.staleDays = n;
+    }
     if (p.intervalMin != null) {
       const n = Math.round(+p.intervalMin);
       if (!(n >= 1 && n <= 1440)) throw new Error('The interval must be between 1 and 1440 minutes');

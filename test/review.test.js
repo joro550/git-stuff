@@ -15,7 +15,7 @@ process.env.AZURE_DEVOPS_TOKEN = 'az-test-token';
 const { git } = await import('../src/git.js');
 const { repoMethods: m } = await import('../src/repo.js');
 const { parseAzure, parseRemoteUrl, forgeAppMethods } = await import('../src/forge.js');
-const { diffSnapshots, checkAll, notifyAppMethods, resetNotifications } = await import('../src/notify.js');
+const { diffSnapshots, staleReviewEvents, checkAll, notifyAppMethods, resetNotifications } = await import('../src/notify.js');
 
 // ----- fake API ---------------------------------------------------------------------------
 
@@ -498,6 +498,20 @@ test('review inbox notifications report new requests and updated requests once',
   assert.equal(diffSnapshots('/r', { ...added, reviewUpdates: first.reviewUpdates }, { ...changed, reviewUpdates: updated.reviewUpdates }).length, 1);
 });
 
+test('stale PR alerts use last detected activity and do not repeat until activity changes', () => {
+  const now = Date.parse('2025-01-10T00:00:00Z');
+  const pr = { number: 1, ref: '#1', title: 'Review', activity: '2025-01-07T00:00:00Z', activitySource: 'host update time' };
+  const snapshot = { forge: 'github', reviewUpdates: { 1: pr }, reviewInbox: {} };
+  const first = staleReviewEvents('/r', snapshot, new Map(), 3, now);
+  assert.equal(first.events.length, 1);
+  assert.equal(staleReviewEvents('/r', snapshot, first.alerts, 3, now).events.length, 0);
+  const updated = { ...snapshot, reviewUpdates: { 1: { ...pr, activity: '2025-01-09T00:00:00Z' } } };
+  const fresh = staleReviewEvents('/r', updated, first.alerts, 3, now);
+  assert.equal(fresh.events.length, 0);
+  assert.equal(staleReviewEvents('/r', updated, fresh.alerts, 3, now + 3 * 86400000).events.length, 1);
+  assert.equal(staleReviewEvents('/r', { forge: 'azure', reviewUpdates: {}, reviewInbox: { 1: { ...pr, updated: pr.activity } } }, new Map(), 3, now).events.length, 0);
+});
+
 test('background check: fetches, notices new upstream commits and stale stacks', async () => {
   resetNotifications();
   const r = await makeRepo({});
@@ -532,8 +546,9 @@ test('background check: fetches, notices new upstream commits and stale stacks',
 });
 
 test('notification settings are validated and saved', async () => {
-  assert.deepEqual(await notifyAppMethods.notifySettings({}), { enabled: true, intervalMin: 10, fetch: true });
-  assert.deepEqual(await notifyAppMethods.notifySettings({ intervalMin: 3, enabled: false }), { enabled: false, intervalMin: 3, fetch: true });
+  assert.deepEqual(await notifyAppMethods.notifySettings({}), { enabled: true, intervalMin: 10, fetch: true, staleDays: 3 });
+  assert.deepEqual(await notifyAppMethods.notifySettings({ intervalMin: 3, enabled: false }), { enabled: false, intervalMin: 3, fetch: true, staleDays: 3 });
   await assert.rejects(notifyAppMethods.notifySettings({ intervalMin: 0 }), /between 1 and 1440/);
+  await assert.rejects(notifyAppMethods.notifySettings({ staleDays: 0 }), /between 1 and 3650/);
   assert.equal((await notifyAppMethods.notifications({})).settings.intervalMin, 3);
 });

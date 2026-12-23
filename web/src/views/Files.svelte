@@ -211,7 +211,7 @@
       </div>
       <div class="pane-scroll">
         {#if knowledgePath !== null}
-          {#key `${rev}:${knowledgePath}`}<CodeKnowledge path={knowledgePath} {rev} />{/key}
+          {#key `${rev}:${knowledgePath}`}<CodeKnowledge path={knowledgePath} {rev} onOpen={openFile} />{/key}
         {:else if !view}
           <Empty text="Select a file" />
         {:else if view.loading}

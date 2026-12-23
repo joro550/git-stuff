@@ -8,7 +8,7 @@
   import ErrorBox from './ErrorBox.svelte';
 
   /** load(ignoreWs) -> Promise<diff text> */
-  let { f, load, mode = 'unified', ignoreWs = false, open = $bindable(false), oncontextmenu = undefined } = $props();
+  let { f, load, mode = 'unified', ignoreWs = false, open = $bindable(), oncontextmenu = undefined } = $props();
   let diff = $state.raw(null);
   let error = $state(null);
   const parts = $derived(splitPath(f.path));

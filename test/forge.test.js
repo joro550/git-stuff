@@ -18,7 +18,7 @@ const { forgeAppMethods } = await import('../src/forge.js');
 
 // ----- fake API ---------------------------------------------------------------------------
 
-const fake = { prs: [], azPrs: [], seen: [], calls: [], authOk: true, denyRequired: false, hideList: false };
+const fake = { prs: [], azPrs: [], seen: [], calls: [], authOk: true, denyRequired: false, hideList: false, denyActivity: false };
 let api;
 let apiUrl;
 
@@ -34,6 +34,7 @@ function handleGitHub(req, res, url, body) {
   if (p === '/user') return json(res, 200, { login: 'ada' });
   if (p === '/graphql') return json(res, 200, { data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } });
   if (/\/issues\/\d+\/comments$/.test(p) && req.method === 'GET') return json(res, 200, []);
+  if (/\/issues\/\d+\/comments$/.test(p) && req.method === 'POST') return json(res, 201, {});
   if (p === '/search/issues') {
     assert.match(url.searchParams.get('q'), /review-requested:@me/);
     return json(res, 200, { total_count: fake.prs.length, items: fake.prs.map((pr) => ({ number: pr.number, title: pr.title, html_url: pr.html_url })) });
@@ -123,6 +124,8 @@ function handleAzure(req, res, url, body) {
   if (/\/pullrequests$/i.test(p) && req.method === 'GET') return json(res, 200, { value: fake.hideList && url.searchParams.get('searchCriteria.status') === 'all' ? [] : fake.azPrs });
   if (/\/pullrequests\/1$/i.test(p) && req.method === 'GET') return json(res, 200, { ...fake.azPrs[0], mergeStatus: 'conflicts' });
   if (/\/pullrequests\/1\/statuses$/i.test(p)) return json(res, 200, { value: [{ state: 'failed', context: { name: 'CI' }, targetUrl: 'https://example.test/ci' }] });
+  if (/\/pullrequests\/1\/iterations$/i.test(p) && req.method === 'GET') return fake.denyActivity ? json(res, 403, { message: 'Forbidden' }) : json(res, 200, { value: [{ createdDate: '2025-01-03T00:00:00Z' }] });
+  if (/\/pullrequests\/1\/threads$/i.test(p) && req.method === 'GET') return json(res, 200, { value: [{ comments: [{ lastUpdatedDate: '2025-01-05T00:00:00Z' }] }] });
   if (/\/pullrequests\/1\/threads$/i.test(p) && req.method === 'POST') return json(res, 200, {});
   if (/\/pullrequests\/1\/reviewers\/user-id$/i.test(p) && req.method === 'PUT') return json(res, 200, { vote: body.vote });
   return json(res, 404, { message: `Not Found: ${req.method} ${p}` });
@@ -316,6 +319,9 @@ test('review operations expose checks, preserve diff identity and reject stale a
     fake.denyRequired = false;
     await m.prRequestChanges(r.dir, { ...params, body: 'Please fix this' });
     assert.equal(fake.calls.findLast((c) => c.path.endsWith('/reviews')).body.event, 'REQUEST_CHANGES');
+    await m.prComment(r.dir, { number: pr.number, body: 'General feedback' });
+    assert.deepEqual(fake.calls.findLast((c) => c.path.endsWith('/issues/1/comments') && c.method === 'POST').body, { body: 'General feedback' });
+    await assert.rejects(m.prComment(r.dir, { number: pr.number, body: '   ' }), /Write a comment/);
     await m.prInlineComment(r.dir, { ...params, baseSha: 'base-sha', path: 'one.txt', oldPath: 'one.txt', side: 'new', line: 3, oldLine: null, newLine: 3, body: 'A comment' });
     const comment = fake.calls.findLast((c) => c.path.endsWith('/comments')).body;
     assert.deepEqual(comment, { body: 'A comment', commit_id: pr.head.sha, path: 'one.txt', line: 3, side: 'RIGHT' });
@@ -341,6 +347,8 @@ test('GitLab review requests and inline discussions use current diff refs', asyn
     const params = { number: mr.iid, sha: mr.sha };
     await m.prRequestChanges(r.dir, { ...params, body: 'Please fix this' });
     assert.ok(fake.calls.some((c) => c.path === '/gl/api/graphql' && c.body.query.includes('mergeRequestRequestChanges')));
+    await m.prComment(r.dir, { number: mr.iid, body: 'General feedback' });
+    assert.deepEqual(fake.calls.findLast((c) => c.path.endsWith('/notes') && c.method === 'POST').body, { body: 'General feedback' });
     await m.prInlineComment(r.dir, { ...params, baseSha: 'base-sha', path: 'one.txt', oldPath: 'old.txt', side: 'old', line: 2, oldLine: 2, newLine: null, body: 'A comment' });
     const position = fake.calls.findLast((c) => c.path.endsWith('/discussions')).body.position;
     assert.deepEqual(position, { position_type: 'text', base_sha: 'merge-base', start_sha: 'base-sha', head_sha: mr.sha, old_path: 'old.txt', new_path: 'one.txt', old_line: 2 });
@@ -378,7 +386,7 @@ test('GitHub fork pull requests open from their pull ref without using a same-na
 
 test('Azure review operations use votes, line contexts, policies and reviewer identity', async () => {
   fake.calls = [];
-  fake.azPrs = [{ pullRequestId: 1, title: 'Review me', status: 'active', sourceRefName: 'refs/heads/b1', targetRefName: 'refs/heads/main', lastMergeSourceCommit: { commitId: 'head-sha' }, lastMergeTargetCommit: { commitId: 'base-sha' }, repository: { project: { id: 'project-id' } }, reviewers: [{ id: 'user-id', vote: 0 }] }];
+  fake.azPrs = [{ pullRequestId: 1, title: 'Review me', status: 'active', creationDate: '2025-01-01T00:00:00Z', sourceRefName: 'refs/heads/b1', targetRefName: 'refs/heads/main', lastMergeSourceCommit: { commitId: 'head-sha' }, lastMergeTargetCommit: { commitId: 'base-sha' }, repository: { project: { id: 'project-id' } }, reviewers: [{ id: 'user-id', vote: 0 }] }];
   const r = await makeRepo('github');
   try {
     await r.g('config', 'gitstuff.forge.type', 'azure');
@@ -392,15 +400,24 @@ test('Azure review operations use votes, line contexts, policies and reviewer id
     assert.ok(status.checks.some((c) => c.name === '7: Compile' && c.details.includes('Compilation failed')));
     await m.prRequestChanges(r.dir, { ...params, body: 'Please fix' });
     assert.equal(fake.calls.findLast((c) => c.path.endsWith('/reviewers/user-id')).body.vote, -5);
+    await m.prComment(r.dir, { number: 1, body: 'General feedback' });
+    assert.deepEqual(fake.calls.findLast((c) => c.path.endsWith('/threads') && c.method === 'POST').body.comments[0], { parentCommentId: 0, content: 'General feedback', commentType: 1 });
     await m.prInlineComment(r.dir, { ...params, baseSha: 'base-sha', path: 'one.txt', oldPath: 'one.txt', side: 'new', line: 4, oldLine: null, newLine: 4, body: 'A comment' });
     assert.deepEqual(fake.calls.findLast((c) => c.path.endsWith('/threads')).body.threadContext, { filePath: '/one.txt', rightFileStart: { line: 4, offset: 1 }, rightFileEnd: { line: 4, offset: 1 } });
     assert.equal((await m.prInbox(r.dir)).prs[0].number, 1);
+    assert.equal((await m.prUpdates(r.dir)).prs[0].activity, '2025-01-05T00:00:00.000Z');
+    fake.denyActivity = true;
+    const unavailable = await m.prUpdates(r.dir);
+    assert.equal(unavailable.prs[0].activity, null);
+    assert.match(unavailable.warnings[0], /403/);
+    fake.denyActivity = false;
     fake.azPrs[0].reviewers[0].vote = 10;
     assert.equal((await m.prInbox(r.dir)).prs.length, 0);
     fake.hideList = true;
     assert.equal((await m.prStatus(r.dir, params)).sha, 'head-sha');
   } finally {
     fake.hideList = false;
+    fake.denyActivity = false;
     r.cleanup();
   }
 });

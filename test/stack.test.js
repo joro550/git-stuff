@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { git } from '../src/git.js';
 import { repoMethods as m } from '../src/repo.js';
+import { readStackConfig } from '../src/stack.js';
+import { createServer } from '../src/server.js';
 
 let dir;
 const g = async (...args) => (await git(dir, args)).stdout.trim();
@@ -48,6 +50,45 @@ test('creating a branch off a local branch records the parent; stacks() builds t
   assert.equal(main.children[0].own, 1);
   assert.equal(main.children[0].upToDate, true);
   assert.deepEqual(s.untracked, []);
+});
+
+test('stack and module RPCs are registered and branch creation can opt out', async () => {
+  await commit('base.txt', 'base\n', 'main');
+  await m.createBranch(dir, { name: 'loose', stack: false });
+  const app = createServer({ initialRepo: dir });
+  const port = await app.listen(0);
+  const root = `http://127.0.0.1:${port}`;
+  try {
+    const html = await (await fetch(root)).text();
+    const token = html.match(/name="gitstuff-token" content="([^"]+)"/)?.[1];
+    assert.ok(token);
+    const response = await fetch(`${root}/api/stacks`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GitStuff-Token': token },
+      body: JSON.stringify({ repo: dir }),
+    });
+    const result = await response.json();
+    assert.equal(response.status, 200);
+    assert.deepEqual(result.data.stacks, []);
+    assert.ok(result.data.untracked.includes('loose'));
+    for (const method of ['submodules', 'lfsInfo']) {
+      const response = await fetch(`${root}/api/${method}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-GitStuff-Token': token },
+        body: JSON.stringify({ repo: dir }),
+      });
+      assert.equal(response.status, 200, method);
+      assert.equal((await response.json()).ok, true, method);
+    }
+  } finally {
+    await new Promise((resolve) => app.server.close(resolve));
+  }
+});
+
+test('failed branch deletion restores child stack metadata', async () => {
+  await makeStack();
+  await g('switch', '-q', 'main');
+  const before = await readStackConfig(dir);
+  await assert.rejects(m.deleteBranch(dir, { name: 'b1' }));
+  assert.deepEqual(await readStackConfig(dir), before);
 });
 
 test('sync pulls new parent commits up the whole stack and returns to the original branch', async () => {

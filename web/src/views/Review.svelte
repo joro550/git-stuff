@@ -1,7 +1,7 @@
 <script>
   // Pull request reviews inside gitstuff: every open pull request of the repository; pick one to see
   // its changes with each conversation under the line it is about, reply, resolve, or comment.
-  import { onMount, mount, unmount } from 'svelte';
+  import { onMount, mount, unmount, tick } from 'svelte';
   import { api, act } from '../lib/api.js';
   import { app, useRefresh } from '../lib/state.svelte.js';
   import { navigate, replaceHash } from '../lib/router.svelte.js';
@@ -12,6 +12,8 @@
   import { reviewProgressKey, loadReviewProgress, saveReviewProgress } from '../lib/review-progress.js';
   import { reviewDraftKey, loadReviewDrafts, saveReviewDrafts, suggestionBody, publishReviewDrafts } from '../lib/review-drafts.js';
   import { reviewDependencies } from '../lib/review-dependencies.js';
+  import { loadKnowledgePreferences, groupContributors } from '../lib/knowledge.js';
+  import { loadReviewFilters, saveReviewFilters } from '../lib/review-filters.js';
   import { confirmDialog, formDialog, toast } from '../lib/ui.svelte.js';
   import SplitPane from '../components/SplitPane.svelte';
   import StatusIcon from '../components/StatusIcon.svelte';
@@ -36,6 +38,9 @@
   let checksLoading = $state(false);
   let showDependencies = $state(false);
   let showInbox = $state(false);
+  let savedFilters = $state.raw([]);
+  let savedFilterError = $state(null);
+  let selectedFilter = $state('');
   let inbox = $state.raw(null);
   let inboxLoading = $state(false);
   let inboxError = $state(null);
@@ -51,6 +56,8 @@
   let fileDiff = $state.raw(null);
   let ctl = $state(null);
   let newComment = $state('');
+  let commentInput = $state(null);
+  let postingComment = $state(false);
   let ci = $state.raw(null);
   let ciError = $state(null);
   let reviewed = $state([]);
@@ -59,6 +66,9 @@
   let drafts = $state.raw([]);
   let draftError = $state(null);
   let submittingDrafts = $state(false);
+  let reviewerSuggestions = $state.raw(null);
+  let reviewerError = $state(null);
+  let reviewersLoading = $state(false);
 
   const target = $derived(number != null ? { number } : null);
   const word = $derived(list?.forge?.type === 'gitlab' ? 'merge request' : 'pull request');
@@ -105,6 +115,51 @@
   function toggleInbox() {
     showInbox = !showInbox;
     if (showInbox && !inbox) loadInbox();
+  }
+
+  async function saveFilter() {
+    if (savedFilterError) return;
+    const values = await formDialog('Save review filter', [
+      { name: 'name', label: 'Filter name', value: selectedFilter },
+    ], { confirmLabel: 'Save filter', validate: (v) => v.name.trim() ? null : 'Enter a filter name' });
+    if (!values) return;
+    const name = values.name.trim();
+    const exists = savedFilters.some((f) => f.name.toLowerCase() === name.toLowerCase());
+    if (exists && !(await confirmDialog(`Replace ${name}?`, 'The existing saved filter will be overwritten.', { confirmLabel: 'Replace' }))) return;
+    const next = [...savedFilters.filter((f) => f.name.toLowerCase() !== name.toLowerCase()), { name, query: filter, state: stateFilter, failedOnly, inbox: showInbox }];
+    try {
+      saveReviewFilters(localStorage, next);
+      savedFilters = next;
+      selectedFilter = name;
+      toast('Filter saved in this browser', 'success');
+    } catch (err) {
+      toast(`Could not save filter: ${err.message}`, 'error');
+    }
+  }
+
+  function applyFilter(name) {
+    selectedFilter = name;
+    const preset = savedFilters.find((f) => f.name === name);
+    if (!preset) return;
+    filter = preset.query;
+    stateFilter = preset.state;
+    failedOnly = preset.failedOnly;
+    showInbox = preset.inbox;
+    if (showInbox && !inbox) loadInbox();
+    else if (failedOnly) loadFilterChecks();
+  }
+
+  async function deleteFilter() {
+    if (!selectedFilter || savedFilterError) return;
+    if (!(await confirmDialog(`Delete ${selectedFilter}?`, 'This only removes the saved filter.', { confirmLabel: 'Delete', danger: true }))) return;
+    const next = savedFilters.filter((f) => f.name !== selectedFilter);
+    try {
+      saveReviewFilters(localStorage, next);
+      savedFilters = next;
+      selectedFilter = '';
+    } catch (err) {
+      toast(`Could not delete filter: ${err.message}`, 'error');
+    }
   }
 
   const shown = $derived.by(() => {
@@ -160,6 +215,8 @@
     ctl = null;
     ci = null;
     ciError = null;
+    reviewerSuggestions = null;
+    reviewerError = null;
     hash();
     await load();
   }
@@ -258,6 +315,13 @@
     hash();
   }
 
+  async function composeComment() {
+    showGeneral();
+    await tick();
+    commentInput?.focus();
+    commentInput?.scrollIntoView({ block: 'center' });
+  }
+
   function saveProgress() {
     if (!progressKey) return;
     try {
@@ -270,6 +334,30 @@
   function toggleReviewed(path) {
     reviewed = reviewed.includes(path) ? reviewed.filter((p) => p !== path) : [...reviewed, path];
     saveProgress();
+  }
+
+  async function suggestReviewers() {
+    if (reviewersLoading) return;
+    if (!data?.baseMatches || !data.pr.baseSha) {
+      reviewerError = 'The target revision is not available locally. Refresh the PR before suggesting reviewers.';
+      return;
+    }
+    const selected = number;
+    reviewersLoading = true;
+    reviewerError = null;
+    reviewerSuggestions = null;
+    try {
+      const prefs = loadKnowledgePreferences(localStorage, app.repo);
+      const result = await api('reviewKnowledge', { rev: data.pr.baseSha, paths: files.map((f) => f.oldPath || f.path) });
+      if (number === selected) reviewerSuggestions = {
+        ...result,
+        people: groupContributors(result.contributors, prefs.aliases, prefs.inactive).filter((person) => !person.inactive && person.lines > 0),
+      };
+    } catch (err) {
+      if (number === selected) reviewerError = err.message;
+    } finally {
+      reviewersLoading = false;
+    }
   }
 
   function updateDrafts(next) {
@@ -435,10 +523,19 @@
   const unplaced = $derived(active ? (perFile[active] || []).filter((t) => !placed.has(t.id)) : []);
 
   async function comment() {
-    if (!newComment.trim()) return;
-    if (await act('prComment', { ...target, body: newComment }, { success: 'Comment posted', refresh: false })) {
-      newComment = '';
-      load();
+    if (!newComment.trim() || postingComment) return;
+    const selected = number;
+    const body = newComment;
+    postingComment = true;
+    try {
+      if (await act('prComment', { number: selected, body }, { success: 'Comment posted', refresh: false })) {
+        if (number === selected) {
+          if (newComment === body) newComment = '';
+          await load();
+        }
+      }
+    } finally {
+      postingComment = false;
     }
   }
 
@@ -536,6 +633,11 @@
   }
 
   onMount(async () => {
+    try {
+      savedFilters = loadReviewFilters(localStorage);
+    } catch (err) {
+      savedFilterError = `Could not load saved filters: ${err.message}`;
+    }
     loadList();
     if (params.new) newPR(params.branch || null);
     // Older links (and the Stacks screen in earlier versions) name a local branch instead of a number.
@@ -575,6 +677,15 @@
     </select>
     <label class="label text-sm"><input type="checkbox" class="checkbox checkbox-sm" bind:checked={failedOnly} onchange={() => { if (failedOnly) loadFilterChecks(); }} /> Failed checks</label>
   </div>
+  <div class="flex flex-wrap gap-2 mt-1">
+    <select class="select select-sm" aria-label="Saved review filter" value={selectedFilter} onchange={(e) => applyFilter(e.currentTarget.value)}>
+      <option value="">Saved filters…</option>
+      {#each savedFilters as preset (preset.name)}<option value={preset.name}>{preset.name}</option>{/each}
+    </select>
+    <button class="btn btn-xs" disabled={!!savedFilterError} onclick={saveFilter}>Save filter</button>
+    <button class="btn btn-xs" disabled={!selectedFilter || !!savedFilterError} onclick={deleteFilter}>Delete filter</button>
+  </div>
+  {#if savedFilterError}<div class="text-warning text-xs">{savedFilterError}</div>{/if}
   {#if failedOnly}
     <div class="text-xs opacity-70">{checksLoading ? 'Loading checks…' : 'Only known failing checks are shown; unavailable checks are excluded.'}
       {#if !checksLoading}<button class="link" onclick={loadFilterChecks}>Refresh checks</button>{/if}
@@ -591,6 +702,7 @@
         <a class="link text-sm truncate" href={data.pr.url} target="_blank" rel="noopener" title="Open on {forgeLabel(data.forge)}">{data.pr.ref} {data.pr.title} ↗</a>
         <span class="badge badge-sm {unresolved ? 'badge-warning' : 'badge-success'} badge-soft whitespace-nowrap">{unresolved} unresolved</span>
         {#if drafts.length}<button class="btn btn-sm" disabled={submittingDrafts} onclick={() => { showGeneral(); }}>{drafts.length} drafts</button>{/if}
+        <button class="btn btn-sm" onclick={composeComment}>Comment</button>
         <button class="btn btn-sm" data-pr-approve onclick={approve}>Approve</button>
         <button class="btn btn-sm" data-pr-request-changes disabled={data.pr.state !== 'open'} onclick={requestChanges}>Request changes</button>
         <button class="btn btn-sm btn-primary" data-pr-merge onclick={merge}>Complete</button>
@@ -759,6 +871,24 @@
           {:else}
             <div class="p-3 flex flex-col gap-2 max-w-3xl">
               {#if draftError}<ErrorBox message={draftError} />{/if}
+              <details class="collapse collapse-arrow bg-base-200">
+                <summary class="collapse-title text-sm font-semibold">Reviewer handoff</summary>
+                <div class="collapse-content flex flex-col gap-2 text-sm">
+                  <p class="opacity-70">Ranks active Git contributors by blamed lines in changed files at the target revision. Verify their identity, availability and whether they authored this PR before requesting review.</p>
+                  <div><button class="btn btn-sm" disabled={reviewersLoading} onclick={suggestReviewers}>{reviewersLoading ? 'Analyzing…' : 'Suggest reviewers'}</button></div>
+                  {#if reviewerError}<ErrorBox message={reviewerError} />{/if}
+                  {#if reviewerSuggestions}
+                    {#each reviewerSuggestions.people.slice(0, 10) as person (person.id)}
+                      <div><b>{person.names.map((p) => p.name).join(' / ')}</b> · {person.lines} attributed lines <span class="opacity-60">({person.members.join(', ')})</span></div>
+                    {:else}<p class="opacity-60">No active contributors were found for the analyzed files.</p>{/each}
+                    {#if reviewerSuggestions.omitted || reviewerSuggestions.skipped.length}
+                      <div class="text-warning">Incomplete: {reviewerSuggestions.omitted} files beyond the 100-file limit; {reviewerSuggestions.skipped.length} files could not be analyzed.
+                        {#if reviewerSuggestions.skipped.length}<details><summary>Skipped files</summary>{#each reviewerSuggestions.skipped as file}<div>{file.path}: {file.reason}</div>{/each}</details>{/if}
+                      </div>
+                    {/if}
+                  {/if}
+                </div>
+              </details>
               {#if drafts.length}
                 <details class="collapse collapse-arrow bg-base-200" open>
                   <summary class="collapse-title text-sm font-semibold">Local draft comments ({drafts.length})</summary>
@@ -809,9 +939,9 @@
                 <Empty text="No general comments yet" />
               {/each}
               <div class="flex flex-col gap-1 mt-2">
-                <textarea class="textarea w-full" rows="3" placeholder="Add a comment to {data.pr.ref}…" bind:value={newComment}
+                <textarea class="textarea w-full" rows="3" aria-label="Comment on {data.pr.ref}" placeholder="Add a comment to {data.pr.ref}…" bind:value={newComment} bind:this={commentInput}
                   onkeydown={(e) => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && comment()}></textarea>
-                <div class="flex gap-2"><button class="btn btn-sm btn-primary" disabled={!newComment.trim()} onclick={comment}>Comment</button><button class="btn btn-sm" disabled={!newComment.trim() || !data.pr.sha} onclick={draftGeneralComment}>Save draft</button></div>
+                <div class="flex gap-2"><button class="btn btn-sm btn-primary" disabled={!newComment.trim() || postingComment} onclick={comment}>{postingComment ? 'Posting…' : 'Post comment'}</button><button class="btn btn-sm" disabled={!newComment.trim() || !data.pr.sha || postingComment} onclick={draftGeneralComment}>Save draft</button></div>
               </div>
               <p class="text-xs opacity-60">Line comments appear inside each file's changes. Click a line number to start a conversation.</p>
             </div>

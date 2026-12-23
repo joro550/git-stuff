@@ -45,6 +45,12 @@
           onchange={(e) => save({ intervalMin: +e.currentTarget.value })} />
         minutes
       </label>
+      <label class="flex items-center gap-2 text-sm">
+        Alert after
+        <input class="input input-sm w-20" type="number" min="1" max="3650" value={s.staleDays}
+          onchange={(e) => save({ staleDays: +e.currentTarget.value })} />
+        days without detected PR activity
+      </label>
     </div>
   {/if}
   <div class="flex flex-wrap items-center gap-2 text-sm">

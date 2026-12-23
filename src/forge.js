@@ -577,6 +577,22 @@ Object.assign(providers.gitlab, {
 });
 
 Object.assign(providers.azure, {
+  async lastActivity(f, pr) {
+    const [iterations, threads] = await Promise.all([
+      request(f, 'GET', az(f, `/pullRequests/${pr.number}/iterations`)),
+      request(f, 'GET', az(f, `/pullRequests/${pr.number}/threads`)),
+    ]);
+    const dates = [
+      pr.updated,
+      ...(iterations?.value || []).map((item) => item.createdDate),
+      ...(threads?.value || []).flatMap((thread) => [
+        thread.publishedDate, thread.lastUpdatedDate,
+        ...(thread.comments || []).flatMap((comment) => [comment.publishedDate, comment.lastUpdatedDate]),
+      ]),
+    ].map((value) => Date.parse(value)).filter(Number.isFinite);
+    if (!dates.length) throw new Error('No activity timestamps were returned');
+    return new Date(Math.max(...dates)).toISOString();
+  },
   async inbox(f) {
     const identity = await request(f, 'GET', '/_apis/connectionData?api-version=7.1-preview');
     const id = identity?.authenticatedUser?.id;
@@ -972,12 +988,30 @@ export const forgeMethods = {
 
   async prUpdates(cwd) {
     const f = await connectedForge(cwd);
-    const items = await providers[f.type].list(f);
+    const all = await providers[f.type].list(f);
+    const items = all.filter((pr) => ['open', 'draft'].includes(pr.state));
+    const activity = new Map();
+    const warnings = [];
+    if (f.type === 'azure') {
+      for (let i = 0; i < items.length; i += 4) {
+        await Promise.all(items.slice(i, i + 4).map(async (pr) => {
+          try {
+            activity.set(pr.number, await providers.azure.lastActivity(f, pr));
+          } catch (err) {
+            warnings.push(`${pr.ref} activity: ${err.message}`);
+          }
+        }));
+      }
+    }
     return {
-      prs: items.filter((pr) => ['open', 'draft'].includes(pr.state)).map((pr) => ({
+      prs: items.map((pr) => ({
         number: pr.number, ref: pr.ref, title: pr.title, url: pr.url,
         revision: JSON.stringify([pr.sha, pr.baseSha, pr.title, pr.body, pr.state, pr.updated, pr.votes]),
+        activity: f.type === 'azure' ? activity.get(pr.number) || null : pr.updated,
+        activitySource: f.type === 'azure' ? 'creation, pushes and comments; some other changes may be missing' : 'host update time',
       })),
+      warnings,
+      truncated: all.length >= (f.type === 'azure' ? 200 : 100),
     };
   },
 
