@@ -169,6 +169,28 @@ The Files view also offers:
   when its language server provides an outline. Renamed or moved symbols are not followed.
 - **Investigations**, which saves file or symbol locations and notes privately in this browser.
 
+### Run a revision in Docker
+
+Open **Docker** in the sidebar, or choose **Run in Docker** from a commit or pull request. Create
+and save named Dockerfile templates locally in this browser, per repository. The app supplies the
+selected commit as the build context, so a Dockerfile can use `COPY . .` without cloning or embedding
+Git credentials. Gitstuff does not inject credentials, but secrets committed to the repository are
+included in the context. The example is for Node; change its commands and base image to fit your project.
+Choose a branch, tag or commit, or an exact pull-request head. PR resolution may fetch the head
+from the configured remote after confirmation; if the head has changed, select it again.
+
+The Docker CLI and daemon must be accessible to the gitstuff server. Builds use `git archive`:
+uncommitted and untracked files are excluded, Git archive export attributes apply, and submodule
+contents and Git LFS objects are not downloaded. TCP port mappings are optional and bind to
+`127.0.0.1` on the Docker host. Images and containers remain on that host; the Docker view can
+show logs, stop and remove its own containers. Build output is capped, and a server restart loses
+in-progress build status. Remove unused images with Docker tools.
+
+The context and template are sent to the Docker daemon, which may be remote. Building and running
+executes the supplied Dockerfile and repository code, can use the network, and may pull images.
+Docker is not a security boundary for untrusted code; review the template,
+source and requested ports before confirming. Do not put secrets in saved templates or build logs.
+
 In Blame, **Ignore whitespace**, **Find copies** and **Ignore listed commits** ask Git to trace
 through formatting or copied code. The last option uses the working tree's
 `.git-blame-ignore-revs` file; copy detection can be slow and is not guaranteed to find every move.

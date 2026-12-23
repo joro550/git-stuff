@@ -381,6 +381,36 @@ test('review uses the current remote PR head when the local branch is stale', as
   }
 });
 
+test('Docker PR resolution fetches the exact head and rejects a stale selection', async () => {
+  fake.prs = [];
+  const r = await makeRepo('github');
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'gitstuff-pr-docker-'));
+  try {
+    await r.g('push', '-q', '-u', 'origin', 'b1');
+    const clone = path.join(temp, 'clone');
+    await git(temp, ['clone', '-q', '--branch', 'b1', r.remote, clone]);
+    await git(clone, ['config', 'user.name', 'T']);
+    await git(clone, ['config', 'user.email', 't@t']);
+    fs.writeFileSync(path.join(clone, 'new.txt'), 'new remote commit');
+    await git(clone, ['add', '.']);
+    await git(clone, ['commit', '-qm', 'remote']);
+    const sha = (await git(clone, ['rev-parse', 'HEAD'])).stdout.trim();
+    await git(clone, ['push', '-q', 'origin', 'b1']);
+    fake.prs = [{
+      number: 1, title: 'Run me', state: 'open', html_url: 'https://github.test/pr/1',
+      head: { ref: 'b1', sha, repo: { full_name: 'acme/app' } },
+      base: { ref: 'main', sha: await r.g('rev-parse', 'main') },
+    }];
+    const result = await m.prDockerHead(r.dir, { number: 1, sha });
+    assert.equal(result.sha, sha);
+    assert.equal(await r.g('rev-parse', 'refs/remotes/origin/b1'), sha);
+    await assert.rejects(m.prDockerHead(r.dir, { number: 1, sha: 'stale' }), /changed/);
+  } finally {
+    r.cleanup();
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test('release notes and confirmed publishing use the exact target across providers', async () => {
   for (const type of ['github', 'gitlab', 'azure']) {
     fake.calls = [];

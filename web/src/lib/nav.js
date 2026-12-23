@@ -17,6 +17,7 @@ export const NAV = [
     ['modules', 'Submodules & LFS', '▣', 'Nested repositories and large files'],
   ] },
   { group: 'Tools', items: [
+    ['docker', 'Docker', '▣', 'Build and run a revision in Docker'],
     ['compare', 'Compare', '⇄', 'Diff two branches / commits'],
     ['review', 'Review', '💬', 'Pull request comments: reply and resolve'],
     ['reflog', 'Reflog', '↺', 'Recover lost commits'],

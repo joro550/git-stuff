@@ -805,6 +805,7 @@
         <button class="btn btn-sm" onclick={composeComment}>Comment</button>
         <button class="btn btn-sm" onclick={() => modal({ title: 'Reviewers', component: Reviewers, props: { number, sha: data.pr.sha }, actions: [{ label: 'Close', primary: true }] })}>Reviewers</button>
         <button class="btn btn-sm" onclick={showImpact}>Impact</button>
+        <button class="btn btn-sm" disabled={!data.pr.sha} onclick={() => navigate('docker', { number, sha: data.pr.sha })}>Run in Docker</button>
         <button class="btn btn-sm" disabled={!progressKey || !reviewedRevision} title="Compare with the revision you saved as reviewed" onclick={showUpdates}>Since review</button>
         <button class="btn btn-sm" disabled={!progressKey} title="Save this exact PR head as reviewed on this device" onclick={rememberRevision}>Remember reviewed</button>
         <button class="btn btn-sm" data-pr-approve onclick={approve}>Approve</button>

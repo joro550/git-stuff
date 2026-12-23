@@ -125,6 +125,7 @@
       <div class="flex flex-wrap gap-1">
         <button class="btn btn-sm" onclick={() => checkout(c.sha, { detach: true })}>Checkout</button>
         <button class="btn btn-sm" onclick={() => createBranch(c.sha)}>Branch…</button>
+        <button class="btn btn-sm" onclick={() => navigate('docker', { rev: c.sha })}>Run in Docker</button>
         <button class="btn btn-sm" onclick={() => act('cherryPick', { shas: [c.sha], mainline: c.parents.length > 1 ? 1 : undefined }, { success: 'Cherry-picked' })}>Cherry-pick</button>
         <button class="btn btn-sm" onclick={(e) => contextMenu(e, commitMenuItems(c, navigate))}>More ▾</button>
       </div>

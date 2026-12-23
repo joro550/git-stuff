@@ -21,6 +21,7 @@ import { angularExplorer, dependencyGraph } from './project-explorer.js';
 import { angularRoutes } from './angular-routes.js';
 import { packageVersions } from './package-versions.js';
 import { resolveStackTrace } from './stack-traces.js';
+import { dockerMethods } from './docker-runner.js';
 import {
   FS, LOG_FORMAT, parseLog, parseStatus, parseBranches, BRANCH_FIELDS,
   parseWorktrees, parseBlame, parseNameStatusZ, parseNumstatZ, parseLsTree, parseRemotes,
@@ -870,6 +871,7 @@ export const repoMethods = {
   angularRoutes,
   packageVersions,
   resolveStackTrace,
+  ...dockerMethods,
   dependencyGraph,
   codeKnowledge,
   codeKnowledgeHistory,

@@ -877,6 +877,20 @@ async function threadFor(cwd, p, threadId) {
 // ----- RPC methods ------------------------------------------------------------------------------
 
 export const forgeMethods = {
+  async prDockerHead(cwd, p) {
+    const { f, pr } = await prFor(cwd, p);
+    if (!pr.sha || !/^[a-f0-9]{40,64}$/i.test(pr.sha)) throw new Error('The pull request head commit is unavailable');
+    if (p.sha !== pr.sha) throw new Error('The pull request head changed. Reload the pull request before running it.');
+    let local = await refSha(cwd, pr.sha);
+    if (!local) {
+      const ref = pr.fork
+        ? await ensureForgePull(cwd, f.remote, pr, f.type)
+        : await ensureRemoteBranch(cwd, f.remote, pr.head, pr.sha);
+      local = ref && await refSha(cwd, ref);
+    }
+    if (local !== pr.sha) throw new Error(`Could not fetch the exact head of ${pr.ref}. Fetch it and reload the pull request.`);
+    return { sha: pr.sha, ref: pr.ref };
+  },
   async forgeInfo(cwd) {
     return publicInfo(await detectForge(cwd));
   },

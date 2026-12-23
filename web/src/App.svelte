@@ -41,11 +41,12 @@
   import Bisect from './views/Bisect.svelte';
   import Review from './views/Review.svelte';
   import Modules from './views/Modules.svelte';
+  import Docker from './views/Docker.svelte';
 
   const VIEWS = {
     changes: Changes, history: History, branches: Branches, stacks: Stacks, worktrees: Worktrees, stashes: Stashes, tags: Tags,
     remotes: Remotes, files: Files, filehistory: FileHistory, search: Search, compare: Compare, reflog: Reflog,
-    insights: Insights, console: Console, activity: Activity, settings: Settings, bisect: Bisect, review: Review, modules: Modules,
+    insights: Insights, console: Console, activity: Activity, settings: Settings, bisect: Bisect, review: Review, modules: Modules, docker: Docker,
   };
 
   let booted = $state(false);
